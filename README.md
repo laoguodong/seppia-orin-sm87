@@ -58,9 +58,9 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 3. **Ubuntu 20.04 (`glibc 2.31`) / CUDA 12.2 / `g++-12` 兼容与 ARM64 CI**：
    - `std::to_array` → `std::array<T, N>{{...}}`（含新增的 `PleIoPreference` / `Exl3DenseMode` 表）、Ubuntu 20.04 5.4 内核头文件 `IORING_OP_READ=22` 编译期兼容（`src/core/os/fs.cpp`）、GCC 12 `<format>` → `spdlog/fmt` 回退（`perf.cpp` / `doctor.h`）；
    - 新增 [`.github/workflows/build-orin.yml`](.github/workflows/build-orin.yml)，基于 `ubuntu-24.04-arm` + `nvidia/cuda:12.2.2-devel-ubuntu20.04` 自动编译，并执行 **0 PTX、纯 `sm_87` SASS、`GLIBC <= 2.31`、静态 `libstdc++`** 门禁校验。
-4. **Orin `direct` PLE 树验证解锁 + `SuffixHybridMixin` 突发长度解耦（`b97cd40`）**：
-   - 在 `ple.{h,cpp}` / `forward.cpp` / `qwen4.cpp` / `spec.cpp` 中复用 `io_pinned` 缓冲区回读 `TreeSpec` 完成树祖先 n-gram 查表，解锁 `--ple-io direct` 下的 `DFlash2` **8 节点动态树验证（`selector_tree`）**，同时单图捕获使 64K 剩余 `MemAvailable` 大幅抬升；
-   - 在 `src/models/common/spec_helpers.h` 中解耦混合草稿器的 `--draft-tokens (< 15)` 与 `wide_max_tokens_`（保留 `15..127` 后缀长突发，避免传入 `--draft-tokens 6` 时误杀 `400+ tok/s` 后缀匹配）。
+4. **Orin `direct` PLE 树验证解锁 + `SuffixHybridMixin` 突发长度解耦与窗口保持（`v0.7.0-orin2`）**：
+   - 在 `ple.{h,cpp}` / `ple_hash.h` / `forward.cpp` / `qwen4.cpp` / `spec.cpp` 中复用 `io_pinned` 缓冲区回读 `TreeSpec` 完成树祖先 n-gram 查表，解锁 `--ple-io direct` 下的 `DFlash2` **8 节点动态树验证（`selector_tree`）**，统一主/设备端 `p < node` 校验并通过 Orin `sm_87` GPU 逐位对拍单测；纯树单图（固定 `m=8`）在 `64K+192K` 连续压测下将最低 `MemAvailable` 抬升至 **`2,535.5 MiB`**（`+780 MiB`）；
+   - 在 `src/models/common/spec_helpers.h` 与 `dflash2.cpp` 中统一 `k_wide_min_draft_tokens = 15` 解耦 `--draft-tokens (< 15)` 与 `wide_max_tokens_`（保留 `15..127` 后缀长突发，避免传入 `--draft-tokens 6` 时误杀 `350–400+ tok/s` 代码改写/原文复用），并将树模式 `tree_wide_win_` 由硬重置回 `8` 改为 AIMD 减半保持（`VERBATIM_CODE` 提至 **`383–385 tok/s`**）。
 
 ---
 
@@ -76,6 +76,8 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 | `v0.7.0` MTP `direct 512M (d=6)` | `70.70 / 74.41` | `77.94 / 81.85` | `57.3 / 105.1 / 90.2 / 74.7` | `1,755.8 / 79.0` | `1,640.3 / 73.0` (2/2) | `1,630.4 MiB` |
 | `v0.7.0` MTP `direct 256M (d=6, tau=0.75)` | `73.11 / 76.70` | `80.16 / 83.85` | `59.4 / 104.9 / 94.4 / 76.6` | — | `1,630.4 / 77.1` (2/2) | `1,951.2 MiB` *(单192K)* |
 | **`v0.7.0` `DFlash2-Agent` `512M (d=6)`** | **`81.66 / 92.17`** | **`91.40 / 102.87`** | **`57.6 / 133.2 / 133.5 / 87.1`** | **`1,775.8 / 100.8`** | **`1,657.3 / 100.4` (2/2)** | **`1,973.4 MiB`** *(单192K; 64K+192K `1,757 MiB`)* |
+| **`v0.7.0-orin2` `D6_DECOUPLED` (`512M`)** | `78.46 / 86.70` | **`88.01 / 97.19`** | **`57.5`** / `126.0` / **`122.1`** / `83.1` *(中文非思考 `60.8`)* | — | *(代码改写 **`351.2`** / 原文复用 **`362.8 tok/s`**)* | `2,881.3 MiB` *(短测)* |
+| **`v0.7.0-orin2` `TREE_AUTO` (`512M`)** | `70.99 / 82.23` | `82.74 / 95.08` | `48.9` / **`127.7`** / `118.0` / **`85.8`** *(代码改写 `353.8` / 原文复用 **`383.4–384.7`**)* | `1,803.3 / 90.2` *(T2 `119.9`)* | **`1,657.1 / 82.3` (T2 `127.5`, 2/2)** | **`2,535.5 MiB`** *(含 64K+192K+视觉)* |
 
 ### 2. `LiberShift-MACaQ-R-Q4_K_S`（13.11 GiB `Q5_0` PLE + `256K kv=seal4` + `vision=int4`）
 
@@ -101,7 +103,7 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 | 非思考结构化 (`JSON_NT`, 384) | `84.65 t/s` | **`84.96 t/s`** | `67.38 t/s` | **`+0.4%`** |
 | 非思考数学 (`MATH_NT`, 384) | `109.41 t/s` | **`120.82 t/s`** | `111.73 t/s` | **`+10.4%`** |
 
-#### C. 无损树验证与 `wide=127` 解耦实测（`b97cd40`, `LiberShift Q4_K_S` + `kv=seal4,vision=int4`）
+#### C. 无损树验证与 `wide=127` 解耦实测（`LiberShift Q4_K_S` + `kv=seal4,vision=int4`）
 
 | 测试场景 | `D6_DECOUPLED`<br>(`--draft-tokens 6`, `wide=127`) | **`TREE_AUTO` (推荐默认)**<br>(不传 `--draft-tokens`, 8 节点树验证 + `wide=127`) | 说明 |
 |---|---:|---:|---|
@@ -124,7 +126,7 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 
 ## 快速运行 / Quick Start
 
-1. 从 [上游 Releases (`v0.7.0-orin1`)](https://github.com/hkebei/seppia-orin-sm87/releases) 或本仓库 [Actions 构建产物](https://github.com/laoguodong/seppia-orin-sm87/actions) 获取编译包并核对 `SHA256SUMS.txt`（静态链接 `libstdc++` 与 `cudart`，仅动态依赖 CUDA 12.2 `libcublasLt.so.12`）。
+1. 从 [Releases](https://github.com/hkebei/seppia-orin-sm87/releases) 或 GitHub Actions Artifact 获取编译包并核对 `SHA256SUMS.txt`（静态链接 `libstdc++` 与 `cudart`，仅动态依赖 CUDA 12.2 `libcublasLt.so.12`）。
 2. 如走 **`DFlash2` 路线**，先下载 [`dari-ai/Qwen4-35B-A3B-DFlash2-Agent`](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent) 到本地目录；运行 `seppia doctor` 验证驱动与统一内存后，按模型选择对应命令：
 
 ```bash
