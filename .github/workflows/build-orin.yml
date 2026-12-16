@@ -19,27 +19,31 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply pinned patch and test host PLE hashes
+        run: |
+          bash scripts/prepare-seppia.sh seppia-src
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
+            -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
+          "$RUNNER_TEMP/ple_hash_test"
+
   build-orin-sm87:
+    needs: preflight
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout seppia-orin-sm87
         uses: actions/checkout@v4
 
-      - name: Parse BASE_COMMIT.txt
-        id: meta
-        run: |
-          BASE_COMMIT=$(grep -E '^commit=' BASE_COMMIT.txt | cut -d= -f2 | tr -d '\r')
-          echo "base_commit=${BASE_COMMIT}" >> "$GITHUB_OUTPUT"
-          echo "Upstream commit: ${BASE_COMMIT}"
-
-      - name: Clone upstream seppia and apply Orin patch
-        run: |
-          git init seppia-src
-          git -C seppia-src remote add origin https://github.com/sfumato-ai/seppia.git
-          git -C seppia-src fetch --depth 1 origin "${{ steps.meta.outputs.base_commit }}"
-          git -C seppia-src checkout FETCH_HEAD
-          git -C seppia-src apply "$GITHUB_WORKSPACE/patches/seppia-orin-sm87.patch"
+      - name: Prepare pinned upstream source
+        run: bash scripts/prepare-seppia.sh seppia-src
 
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
         run: |
@@ -66,52 +70,12 @@ jobs:
                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
               cmake --build --preset orin --target seppia -j2
               strip --strip-unneeded build/orin/seppia
-              B=build/orin/seppia
-              PTX_OUT=$(/usr/local/cuda-12.2/bin/cuobjdump --list-ptx "$B" || true)
-              if echo "$PTX_OUT" | grep -qiE "PTX file|\.ptx"; then
-                echo "ERROR: Unexpected PTX embedded in binary:"
-                echo "$PTX_OUT"
-                exit 1
-              fi
-              ELF_OUT=$(/usr/local/cuda-12.2/bin/cuobjdump --list-elf "$B")
-              SM87_CNT=$(echo "$ELF_OUT" | grep -c "sm_87" || true)
-              if [ "$SM87_CNT" -eq 0 ]; then
-                echo "ERROR: No sm_87 cubin found in binary"
-                echo "$ELF_OUT"
-                exit 1
-              fi
-              NON_SM87=$(echo "$ELF_OUT" | grep -E "ELF file|\.cubin" | grep -v "sm_87" || true)
-              if [ -n "$NON_SM87" ]; then
-                echo "ERROR: Non-sm_87 ELF cubin found:"
-                echo "$NON_SM87"
-                exit 1
-              fi
-              MAX_GLIBC=$(objdump -T "$B" | grep -oE "GLIBC_[0-9.]+" | sed "s/GLIBC_//" | sort -Vu | tail -n 1 || true)
-              if [ -n "$MAX_GLIBC" ] && [ "$(printf "%s\n2.31\n" "$MAX_GLIBC" | sort -V | tail -n 1)" != "2.31" ]; then
-                echo "ERROR: Binary requires GLIBC_${MAX_GLIBC} > GLIBC_2.31"
-                exit 1
-              fi
-              GLIBCXX_CNT=$(objdump -T "$B" | grep -c GLIBCXX || true)
-              if [ "$GLIBCXX_CNT" -ne 0 ]; then
-                echo "ERROR: Dynamic GLIBCXX symbol dependency detected ($GLIBCXX_CNT)"
-                exit 1
-              fi
-              echo "Gate OK: 0 PTX, $SM87_CNT sm_87 cubins, max GLIBC_${MAX_GLIBC:-none}, 0 GLIBCXX"
-              readelf -d "$B" | grep NEEDED || true
-              cp "$B" /work/out/seppia
+              bash /work/scripts/check-orin-binary.sh build/orin/seppia
+              cp build/orin/seppia /work/out/seppia
             '
 
-      - name: Verify binary & package archive
-        run: |
-          mkdir -p dist/seppia-orin-sm87/bin dist/seppia-orin-sm87/deploy
-          cp out/seppia dist/seppia-orin-sm87/bin/seppia
-          chmod 755 dist/seppia-orin-sm87/bin/seppia
-          cp deploy/seppia-serve.service dist/seppia-orin-sm87/deploy/
-          cp BASE_COMMIT.txt README.md LICENSE dist/seppia-orin-sm87/
-          ldd dist/seppia-orin-sm87/bin/seppia || true
-          sha256sum dist/seppia-orin-sm87/bin/seppia > dist/SHA256SUMS.txt
-          tar -czf dist/seppia-orin-sm87-linux-aarch64.tar.gz -C dist seppia-orin-sm87 SHA256SUMS.txt
-          cat dist/SHA256SUMS.txt
+      - name: Package and verify archive
+        run: bash scripts/package-orin.sh pack out/seppia dist
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -120,6 +84,7 @@ jobs:
           path: |
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
+            dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
 
   publish-release:
     needs: build-orin-sm87
@@ -128,11 +93,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
           name: seppia-orin-sm87-linux-aarch64
           path: dist
+
+      - name: Verify downloaded release assets
+        run: bash scripts/package-orin.sh verify dist
 
       - name: Publish Release on tag push
         uses: softprops/action-gh-release@v2
@@ -140,3 +111,4 @@ jobs:
           files: |
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
+            dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256

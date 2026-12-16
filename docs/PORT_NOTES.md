@@ -85,7 +85,7 @@ src/tier/make.cpp                统一内存下 auto 主机 KV 停车层改为�
 
 ## 6. 编译与自动化 CI（GitHub Actions）
 
-已内置 [`.github/workflows/build-orin.yml`](../.github/workflows/build-orin.yml)，基于 `ubuntu-24.04-arm` + `nvidia/cuda:12.2.2-devel-ubuntu20.04` 容器自动编译打包，并自动执行下列产物验收门禁：
+[`build-orin.yml`](../.github/workflows/build-orin.yml) 先在 x86_64 验证上游提交、补丁和 PLE 哈希，再用 `ubuntu-24.04-arm` 和 CUDA 12.2 容器编译。合并请求更新时，GitHub Actions 会取消该请求上已被新提交取代的运行。
 
 ```bash
 git apply /path/to/patches/seppia-orin-sm87.patch      # 在基线 5a16f30e 源码根目录执行
@@ -95,13 +95,12 @@ CC=gcc-12 CXX=g++-12 CUDAHOSTCXX=g++-12 cmake --preset orin \
 cmake --build --preset orin --target seppia -j"$(nproc)"
 strip --strip-unneeded build/orin/seppia
 
-B=build/orin/seppia
-cuobjdump --list-ptx "$B"                                  # 期望：0 PTX
-cuobjdump --list-elf "$B" | grep -v sm_87                  # 期望：无非 sm_87 ELF
-objdump -T "$B" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1   # 期望：≤ GLIBC_2.31
-objdump -T "$B" | grep -c GLIBCXX                          # 期望：0（静态链接 libstdc++）
-readelf -d "$B" | grep NEEDED                              # 期望：仅动态依赖 libcublasLt.so.12 等基础库
+bash /path/to/seppia-orin-sm87/scripts/check-orin-binary.sh build/orin/seppia
+bash /path/to/seppia-orin-sm87/scripts/package-orin.sh pack build/orin/seppia dist
+bash /path/to/seppia-orin-sm87/scripts/package-orin.sh verify dist
 ```
+
+验收脚本检查 AArch64、仅含 `sm_87` SASS、无 PTX、glibc ≤ 2.31 和静态链接 `libstdc++`。打包脚本固定归档的排序、时间戳和所有者，以便相同输入生成相同归档。标签发布前再次校验下载的归档和其中的可执行文件。
 
 ## 7. 目标机运行与日志自检
 

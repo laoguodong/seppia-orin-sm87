@@ -1340,7 +1340,7 @@ index ddb3f18..b062865 100644
              if (want_uva && can_uva) {
                  const std::size_t ple_bytes = w->ple_table.total_bytes();
 diff --git a/src/models/qwen4/ple.cpp b/src/models/qwen4/ple.cpp
-index a1d4688..57289a2 100644
+index a1d4688..06cb689 100644
 --- a/src/models/qwen4/ple.cpp
 +++ b/src/models/qwen4/ple.cpp
 @@ -1,5 +1,6 @@
@@ -1350,7 +1350,22 @@ index a1d4688..57289a2 100644
  
  #include "core/check.h"
  #include "core/gguf.h"
-@@ -302,56 +303,22 @@ PleParams PleParams::from_bundle(const ModelConfig& cfg, const checkpoint::Bundl
+@@ -100,8 +101,12 @@ void sort_misses_by_row(std::vector<DirectMiss>& misses) noexcept {
+         }
+         return;
+     }
+-    std::sort(misses.begin(), misses.end(),
+-              [](const DirectMiss& a, const DirectMiss& b) noexcept { return a.row_id < b.row_id; });
++    const auto by_row = [](const DirectMiss& a, const DirectMiss& b) noexcept {
++        return a.row_id < b.row_id;
++    };
++    if (!std::is_sorted(misses.begin(), misses.end(), by_row)) {
++        std::sort(misses.begin(), misses.end(), by_row);
++    }
+ }
+ 
+ template <class Fn>
+@@ -302,56 +307,22 @@ PleParams PleParams::from_bundle(const ModelConfig& cfg, const checkpoint::Bundl
      return p;
  }
  
@@ -1421,11 +1436,146 @@ index a1d4688..57289a2 100644
  }
  
  std::size_t storage_row_bytes(weights::Storage storage, int cols) {
+@@ -847,12 +818,15 @@ void PleHostTable::gather_rows_direct(std::span<const int32_t> row_ids, std::byt
+     sort_misses_by_row(scratch.misses);
+ 
+     scratch.unique.clear();
++    const Shard* sh = find_shard(scratch.misses.front().row_id);
++    SEPPIA_CHECK(sh != nullptr, "ple: shard lookup failed");
++    const Shard* const shard_end = shards_.data() + shards_.size();
+     for (std::size_t b = 0; b < scratch.misses.size();) {
+         const uint64_t rid = scratch.misses[b].row_id;
+         std::size_t e = b + 1;
+         while (e < scratch.misses.size() && scratch.misses[e].row_id == rid) ++e;
+-        const Shard* sh = find_shard(rid);
+-        SEPPIA_CHECK(sh != nullptr, "ple: shard lookup failed");
++        while (sh != shard_end && rid >= sh->row_begin + sh->row_count) ++sh;
++        SEPPIA_CHECK(sh != shard_end && rid >= sh->row_begin, "ple: shard lookup failed");
+         const std::size_t foff =
+             sh->file_offset + static_cast<std::size_t>(rid - sh->row_begin) * rb;
+         scratch.unique.push_back(UniqueDirectMiss{sh->file_index, foff, rid, b, e, 0});
+@@ -863,11 +837,13 @@ void PleHostTable::gather_rows_direct(std::span<const int32_t> row_ids, std::byt
+         ram_cache_->dedup_hits.fetch_add(dedup, std::memory_order_relaxed);
+     }
+     if (shards_.size() > 1) {
+-        std::sort(scratch.unique.begin(), scratch.unique.end(),
+-                  [](const UniqueDirectMiss& a, const UniqueDirectMiss& b) noexcept {
+-                      if (a.file_index != b.file_index) return a.file_index < b.file_index;
+-                      return a.file_offset < b.file_offset;
+-                  });
++        const auto by_file = [](const UniqueDirectMiss& a, const UniqueDirectMiss& b) noexcept {
++            if (a.file_index != b.file_index) return a.file_index < b.file_index;
++            return a.file_offset < b.file_offset;
++        };
++        if (!std::is_sorted(scratch.unique.begin(), scratch.unique.end(), by_file)) {
++            std::sort(scratch.unique.begin(), scratch.unique.end(), by_file);
++        }
+     }
+ 
+     const std::size_t max_align =
+@@ -1011,10 +987,11 @@ void PlePrefetchWorker::run_loop() noexcept {
+         bool skip_for_err = false;
+         {
+             std::unique_lock<std::mutex> lk(mu_);
+-            work_cv_.wait(lk, [&] { return stop_ || !queue_.empty(); });
++            work_cv_.wait(lk, [&] { return stop_ || queued_ != 0; });
+             if (stop_) return;
+-            item = std::move(queue_.front());
+-            queue_.pop_front();
++            item = std::exchange(queue_[queue_head_], QueueItem{});
++            queue_head_ = (queue_head_ + 1) % queue_.size();
++            --queued_;
+             skip_for_err = (err_ != nullptr);
+         }
+ 
+@@ -1041,17 +1018,20 @@ void PlePrefetchWorker::run_loop() noexcept {
+     }
+ }
+ 
+-void PlePrefetchWorker::drop_pending_unlocked() noexcept {
+-    std::deque<QueueItem> dropped;
++void PlePrefetchWorker::drop_pending(bool stop) noexcept {
++    std::array<QueueItem, 2> dropped;
+     {
+         std::lock_guard<std::mutex> lk(mu_);
+-        for (const QueueItem& item : queue_) {
++        if (stop) stop_ = true;
++        for (std::size_t i = 0; i < queued_; ++i) {
++            const QueueItem& item = queue_[(queue_head_ + i) % queue_.size()];
+             completed_seq_[static_cast<std::size_t>(item.job.slot)] = item.seq;
+         }
+         dropped.swap(queue_);
++        queued_ = 0;
+     }
++    if (stop) work_cv_.notify_all();
+     done_cv_.notify_all();
+-    dropped.clear();
+ }
+ 
+ void PlePrefetchWorker::submit(PlePrefetchJob job) {
+@@ -1066,7 +1046,8 @@ void PlePrefetchWorker::submit(PlePrefetchJob job) {
+             thread_ = std::thread(&PlePrefetchWorker::run_loop, this);
+         }
+         const uint64_t seq = next_seq_ + 1;
+-        queue_.push_back(QueueItem{seq, std::move(job)});
++        queue_[(queue_head_ + queued_) % queue_.size()] = QueueItem{seq, std::move(job)};
++        ++queued_;
+         next_seq_ = seq;
+         submitted_seq_[slot] = seq;
+     }
+@@ -1082,7 +1063,7 @@ void PlePrefetchWorker::wait_slot(int slot) {
+ }
+ 
+ void PlePrefetchWorker::cancel_pending() {
+-    drop_pending_unlocked();
++    drop_pending(false);
+     drain();
+ }
+ 
+@@ -1095,7 +1076,7 @@ void PlePrefetchWorker::drain() {
+ }
+ 
+ void PlePrefetchWorker::cancel_noexcept() noexcept {
+-    drop_pending_unlocked();
++    drop_pending(false);
+     std::unique_lock<std::mutex> lk(mu_);
+     done_cv_.wait(lk, [&] {
+         return completed_seq_[0] == submitted_seq_[0] && completed_seq_[1] == submitted_seq_[1];
+@@ -1104,19 +1085,9 @@ void PlePrefetchWorker::cancel_noexcept() noexcept {
+ }
+ 
+ void PlePrefetchWorker::shutdown() noexcept {
+-    std::deque<QueueItem> dropped;
+-    {
+-        std::lock_guard<std::mutex> lk(mu_);
+-        stop_ = true;
+-        for (const QueueItem& item : queue_) {
+-            completed_seq_[static_cast<std::size_t>(item.job.slot)] = item.seq;
+-        }
+-        dropped.swap(queue_);
+-    }
+-    work_cv_.notify_all();
+-    done_cv_.notify_all();
+-    dropped.clear();
++    drop_pending(true);
+     if (thread_.joinable()) thread_.join();
++    std::lock_guard<std::mutex> lk(mu_);
+     err_ = nullptr;
+ }
+ 
 diff --git a/src/models/qwen4/ple.h b/src/models/qwen4/ple.h
-index 22a6be8..f946789 100644
+index 22a6be8..e3b0cd2 100644
 --- a/src/models/qwen4/ple.h
 +++ b/src/models/qwen4/ple.h
-@@ -43,6 +43,10 @@ struct PleParams {
+@@ -10,7 +10,6 @@
+ #include <condition_variable>
+ #include <cstddef>
+ #include <cstdint>
+-#include <deque>
+ #include <exception>
+ #include <functional>
+ #include <memory>
+@@ -43,6 +42,10 @@ struct PleParams {
  
  void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
                   std::span<const int32_t> prev_tokens, std::span<int32_t> out_rows) noexcept;
@@ -1436,12 +1586,30 @@ index 22a6be8..f946789 100644
  
  std::size_t storage_row_bytes(weights::Storage storage, int cols);
  
+@@ -161,13 +164,15 @@ class PlePrefetchWorker {
+     };
+ 
+     void run_loop() noexcept;
+-    void drop_pending_unlocked() noexcept;
++    void drop_pending(bool stop) noexcept;
+ 
+     std::thread thread_;
+     std::mutex mu_;
+     std::condition_variable work_cv_;
+     std::condition_variable done_cv_;
+-    std::deque<QueueItem> queue_;
++    std::array<QueueItem, 2> queue_{};
++    std::size_t queue_head_ = 0;
++    std::size_t queued_ = 0;
+     std::array<uint64_t, 2> submitted_seq_{0, 0};
+     std::array<uint64_t, 2> completed_seq_{0, 0};
+     uint64_t next_seq_ = 0;
 diff --git a/src/models/qwen4/ple_hash.h b/src/models/qwen4/ple_hash.h
 new file mode 100644
-index 0000000..4f344a0
+index 0000000..8be09d8
 --- /dev/null
 +++ b/src/models/qwen4/ple_hash.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,91 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -1466,46 +1634,34 @@ index 0000000..4f344a0
 +    return (p >= 0 && p < node) ? p : -1;
 +}
 +
-+// Heads of the same n-gram order share this mixed hash before reduction by their vocab sizes.
-+// History is oldest first; missing history and EOS cut the n-gram to EOS.
-+template <class Params>
-+SEPPIA_PLE_HD uint64_t ple_hash_context(const Params& p, int32_t fallback_tok,
-+                                        const int32_t* tokens, const int32_t* prev_tokens,
-+                                        int n_prev, const int8_t* parents, int tok_idx,
-+                                        int ngram_order) noexcept {
-+    const int32_t eos = p.eos_token_id;
-+    const int32_t cur = tokens[tok_idx];
-+    const int64_t c0 = cur >= 0 ? static_cast<int64_t>(cur) : static_cast<int64_t>(fallback_tok);
-+    uint64_t mixed = static_cast<uint64_t>(c0) * p.multipliers[0];
++struct PleHashHistory {
++    int node;
++    int prev_idx;
 +    bool cut = false;
-+    int node = tok_idx;
-+    int prev_back = 0;
-+    for (int s = 1; s < ngram_order; ++s) {
++
++    SEPPIA_PLE_HD int32_t next(const int32_t* tokens, const int32_t* prev_tokens,
++                             const int8_t* parents, int32_t eos) noexcept {
 +        int32_t t = -1;
 +        if (!cut) {
 +            if (node >= 0) node = ple_prev_node(parents, node);
 +            if (node >= 0) {
 +                t = tokens[node];
-+            } else {
-+                ++prev_back;
-+                const int pi = n_prev - prev_back;
-+                if (pi >= 0) t = prev_tokens[pi];
++            } else if (prev_idx > 0) {
++                t = prev_tokens[--prev_idx];
 +            }
++            cut = t < 0 || t == eos;
 +        }
-+        int64_t cs = static_cast<int64_t>(t);
-+        if (cut || t < 0 || t == eos) {
-+            cut = true;
-+            cs = static_cast<int64_t>(eos);
-+        }
-+        mixed ^= static_cast<uint64_t>(cs) * p.multipliers[static_cast<std::size_t>(s)];
++        return cut ? eos : t;
 +    }
-+    return mixed;
++};
++
++SEPPIA_PLE_HD uint64_t ple_seed_hash(int32_t token, int32_t fallback_tok,
++                                    uint64_t multiplier) noexcept {
++    return static_cast<uint64_t>(token >= 0 ? token : fallback_tok) * multiplier;
 +}
 +
-+template <class Params>
-+SEPPIA_PLE_HD uint64_t ple_row_id(const Params& p, uint64_t mixed, std::size_t h) noexcept {
-+    return (mixed % static_cast<uint64_t>(p.head_vocab_sizes[h])) +
-+           static_cast<uint64_t>(p.head_offsets[h]);
++SEPPIA_PLE_HD uint64_t ple_row_id(uint64_t mixed, uint32_t vocab_size, uint32_t offset) noexcept {
++    return (mixed % static_cast<uint64_t>(vocab_size)) + static_cast<uint64_t>(offset);
 +}
 +
 +template <class Params>
@@ -1513,9 +1669,14 @@ index 0000000..4f344a0
 +                                    const int32_t* tokens, const int32_t* prev_tokens, int n_prev,
 +                                    const int8_t* parents, int tok_idx, int head) noexcept {
 +    const int ngram_order = (head / p.heads_per_ngram) + 2;
-+    const uint64_t mixed =
-+        ple_hash_context(p, fallback_tok, tokens, prev_tokens, n_prev, parents, tok_idx, ngram_order);
-+    return ple_row_id(p, mixed, static_cast<std::size_t>(head));
++    PleHashHistory history{tok_idx, n_prev};
++    uint64_t mixed = ple_seed_hash(tokens[tok_idx], fallback_tok, p.multipliers[0]);
++    for (int s = 1; s < ngram_order; ++s) {
++        const auto token = history.next(tokens, prev_tokens, parents, p.eos_token_id);
++        mixed ^= static_cast<uint64_t>(token) * p.multipliers[static_cast<std::size_t>(s)];
++    }
++    const auto h = static_cast<std::size_t>(head);
++    return ple_row_id(mixed, p.head_vocab_sizes[h], p.head_offsets[h]);
 +}
 +
 +// Host batch form: rows for heads of n-gram orders 2..ngram_size, laid out [token][head].
@@ -1525,12 +1686,15 @@ index 0000000..4f344a0
 +                          int n_prev, int32_t* out_rows) noexcept {
 +    for (int i = 0; i < n_tokens; ++i) {
 +        int32_t* row = out_rows + static_cast<std::size_t>(i) * p.n_heads;
++        PleHashHistory history{i, n_prev};
++        uint64_t mixed = ple_seed_hash(tokens[i], fallback_tok, p.multipliers[0]);
 +        std::size_t head = 0;
-+        for (int n = 2; n <= p.ngram_size; ++n) {
-+            const uint64_t mixed =
-+                ple_hash_context(p, fallback_tok, tokens, prev_tokens, n_prev, parents, i, n);
++        for (int s = 1; s < p.ngram_size; ++s) {
++            const auto token = history.next(tokens, prev_tokens, parents, p.eos_token_id);
++            mixed ^= static_cast<uint64_t>(token) * p.multipliers[static_cast<std::size_t>(s)];
 +            for (int g = 0; g < p.heads_per_ngram; ++g, ++head) {
-+                row[head] = static_cast<int32_t>(ple_row_id(p, mixed, head));
++                row[head] = static_cast<int32_t>(
++                    ple_row_id(mixed, p.head_vocab_sizes[head], p.head_offsets[head]));
 +            }
 +        }
 +    }
@@ -1617,6 +1781,65 @@ index b03b531..101414b 100644
          {"last_request",
           {{"prompt_tokens", lr.prompt_tokens},
            {"reused_tokens", lr.reused_tokens},
+diff --git a/src/serve/telemetry.cpp b/src/serve/telemetry.cpp
+index db907c7..8c08b52 100644
+--- a/src/serve/telemetry.cpp
++++ b/src/serve/telemetry.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <charconv>
++#include <chrono>
+ #include <cstdint>
+ #include <mutex>
+ #include <optional>
+@@ -15,12 +16,10 @@ namespace seppia::serve::telemetry {
+ namespace {
+ 
+ std::optional<double> sample_cpu_pct() noexcept {
+-    static std::mutex mu;
+     static os::CpuTicks prev{};
+     static double last_pct = 0.0;
+     const os::CpuTicks cur = os::cpu_ticks();
+     if (!cur.valid) return std::nullopt;
+-    std::lock_guard lk(mu);
+     if (!prev.valid) {
+         prev = cur;
+         return std::nullopt;
+@@ -129,9 +128,11 @@ SystemMetrics sample_system() {
+     SystemMetrics out{};
+     out.cpu_name = cpu;
+     out.cpu_pct = sample_cpu_pct();
+-    out.ram_total_bytes = os::ram_total_bytes();
+-    const std::size_t avail = os::ram_available_bytes();
+-    out.ram_used_bytes = out.ram_total_bytes > avail ? out.ram_total_bytes - avail : 0;
++    const os::HostMemInfo mem = os::host_mem_info();
++    out.ram_total_bytes = mem.total_bytes;
++    out.ram_used_bytes = mem.total_bytes > mem.available_bytes
++                             ? mem.total_bytes - mem.available_bytes
++                             : 0;
+     const os::SwapInfo swap = os::swap_info();
+     out.swap_total_bytes = swap.total_bytes;
+     out.swap_used_bytes = swap.used_bytes;
+@@ -141,7 +142,17 @@ SystemMetrics sample_system() {
+ }  // namespace
+ 
+ Snapshot sample() {
+-    return Snapshot{sample_gpu(), sample_system()};
++    using Clock = std::chrono::steady_clock;
++    static std::mutex mu;
++    static Clock::time_point refresh_at = Clock::time_point::min();
++    static Snapshot cached;
++    std::lock_guard lock(mu);
++    const auto now = Clock::now();
++    if (now >= refresh_at) {
++        cached = Snapshot{sample_gpu(), sample_system()};
++        refresh_at = now + std::chrono::milliseconds(250);
++    }
++    return cached;
+ }
+ 
+ }  // namespace seppia::serve::telemetry
 diff --git a/src/tier/make.cpp b/src/tier/make.cpp
 index 83d0814..2c21951 100644
 --- a/src/tier/make.cpp
@@ -1633,6 +1856,81 @@ index 83d0814..2c21951 100644
  
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::auto_host_bytes(detail::AutoHostInputs{
+diff --git a/tests/cpu/models_qwen4.cpp b/tests/cpu/models_qwen4.cpp
+index 98ca01b..2c678b0 100644
+--- a/tests/cpu/models_qwen4.cpp
++++ b/tests/cpu/models_qwen4.cpp
+@@ -493,6 +493,8 @@ void test_ple_direct_io_parity() {
+             parallel_ids[i] = static_cast<int32_t>((i * 53u + 11u) % k_total_rows);
+         }
+         verify_direct_vs_mmap_parity(pp, bundle, parallel_ids, false);
++        std::sort(parallel_ids.begin(), parallel_ids.end());
++        verify_direct_vs_mmap_parity(pp, bundle, parallel_ids, false);
+     }
+ 
+     {
+diff --git a/tests/cpu/serve_stats_http.cpp b/tests/cpu/serve_stats_http.cpp
+index c36cf9a..2d5b1c1 100644
+--- a/tests/cpu/serve_stats_http.cpp
++++ b/tests/cpu/serve_stats_http.cpp
+@@ -4,6 +4,7 @@
+ #include "qwen4_chat_fixture.h"
+ #include "serve/auth.h"
+ #include "serve/http.h"
++#include "serve/openai.h"
+ #include "serve/protocol.h"
+ #include "serve_test_helpers.h"
+ #include "test_support.h"
+@@ -14,6 +15,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <chrono>
+ #include <condition_variable>
+ #include <cstdint>
+ #include <mutex>
+@@ -78,6 +80,33 @@ std::string inkling_reply(std::string_view thinking, std::string_view text) {
+     return s.append(models::inkling2::k_end_sampling);
+ }
+ 
++void test_stats_telemetry_refresh() {
++    using namespace std::chrono_literals;
++    constexpr std::size_t k_mib = std::size_t{1} << 20;
++    const LiveStats live{};
++    SchedulerStats queue{};
++    {
++        ScopedEnv ram("SEPPIA_HOST_RAM_MB", "64");
++        const auto initial = serve::stats_json(live, queue);
++        SEPPIA_TEST_EQ(initial.at("system").at("ram_total_bytes").get<std::size_t>(), 64 * k_mib);
++        SEPPIA_TEST_CHECK(initial.at("active_job").is_null());
++    }
++    ScopedEnv ram("SEPPIA_HOST_RAM_MB", "96");
++    queue.running = true;
++    queue.active_prompt_tokens = 5;
++    queue.active_generated_tokens = 7;
++    auto stats = serve::stats_json(live, queue);
++    SEPPIA_TEST_EQ(stats.at("active_job").at("generated_tokens").get<int>(), 7);
++    SEPPIA_TEST_EQ(stats.at("kv").at("used_tokens").get<int>(), 12);
++    const auto deadline = std::chrono::steady_clock::now() + 2s;
++    while (stats.at("system").at("ram_total_bytes").get<std::size_t>() != 96 * k_mib &&
++           std::chrono::steady_clock::now() < deadline) {
++        std::this_thread::sleep_for(20ms);
++        stats = serve::stats_json(live, queue);
++    }
++    SEPPIA_TEST_EQ(stats.at("system").at("ram_total_bytes").get<std::size_t>(), 96 * k_mib);
++}
++
+ void test_http_endpoints_and_completions() {
+     const text::ChatFormat fmt = make_inkling2_test_format();
+     FakeConfig cfg = make_reply_cfg("inkling-2-mini-test", fmt, inkling_reply("step 1", "Hello from seppia!"), 32768);
+@@ -911,6 +940,7 @@ void test_api_key_auth() {
+ 
+ int main() {
+     return seppia::test::run("serve_stats_http", [] {
++        test_stats_telemetry_refresh();
+         test_http_endpoints_and_completions();
+         test_queue_full_503();
+         test_max_images_truncation();
 diff --git a/tests/orin/ple_hash_test.cu b/tests/orin/ple_hash_test.cu
 new file mode 100644
 index 0000000..4082123

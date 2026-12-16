@@ -131,7 +131,7 @@ Seppia 引擎内这两种主神经草稿器为**互斥二选一**（默认开启
 
 ## 快速运行 / Quick Start
 
-1. 从 [Releases](https://github.com/hkebei/seppia-orin-sm87/releases) 或 GitHub Actions Artifact 获取编译包并核对 `SHA256SUMS.txt`（静态链接 `libstdc++` 与 `cudart`，仅动态依赖 CUDA 12.2 `libcublasLt.so.12`）。
+1. 从 [Releases](https://github.com/laoguodong/seppia-orin-sm87/releases) 或 GitHub Actions Artifact 获取编译包。下载同目录的 `seppia-orin-sm87-linux-aarch64.tar.gz.sha256` 后用 `sha256sum -c seppia-orin-sm87-linux-aarch64.tar.gz.sha256` 校验归档。解压后，在包含 `SHA256SUMS.txt` 和 `seppia-orin-sm87/` 的目录运行 `sha256sum -c SHA256SUMS.txt` 校验可执行文件。
 2. 如走 **`DFlash2` 路线**，先下载 [`dari-ai/Qwen4-35B-A3B-DFlash2-Agent`](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent) 到本地目录；运行 `seppia doctor` 验证驱动与统一内存后，按模型选择对应命令：
 
 ```bash
