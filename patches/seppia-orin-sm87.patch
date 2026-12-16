@@ -1344,14 +1344,14 @@ index e3feb90..121aee3 100644
          bind_penalty_host(p + pen_host_off, state_->penalty_buf);
      }
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index 7fd3cbd..c690837 100644
+index 7fd3cbd..f34e041 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,7 @@
  
  #include "core/cuda_check.h"
  #include "core/check.h"
-+#include "core/env.h"
++#include "core/os.h"
  #include "core/perf.h"
  #include "models/common/spec_helpers.h"
  #include "models/qwen4/kernels.h"
