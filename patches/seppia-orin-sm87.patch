@@ -804,52 +804,6 @@ index 88d771cad8c45ba0a1c738ed70a75dc082e46f38..72fa48f26df2da7bf7d74d4833d4568d
  };
  
  class Scheduler {
-diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index c4ffb0a294f791d60b5f3aaa478465c702875706..89ca42e9e7ec67ce9e1c16b6e0e1a781b7a43cd0 100644
---- a/src/models/common/dflash2.cpp
-+++ b/src/models/common/dflash2.cpp
-@@ -1380,6 +1380,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
-       c0_ratio_(k_default_c0_ratio),
-       last_stream_(stream),
-       vram_reserve_bytes_(settings.vram_reserve_bytes) {
-+    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
-+    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.068f;
-+        c0_ratio_ = 0.70f;
-+    }
-+    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
-+        step_cost_ratio_ = std::max(0.0f, *v);
-+    }
-+    if (const auto v = env::floating("SEPPIA_DFLASH2_C0_RATIO")) {
-+        c0_ratio_ = std::clamp(*v, 0.0f, 1.0f);
-+    }
-+    allow_tree_mode_ = env::flag("SEPPIA_DFLASH2_TREE").value_or(!low_bw);
-     const std::filesystem::path dir = resolve_dflash2_path(settings, model_path);
-     cfg_ = load_config(dir);
-     ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
-diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 35dabdb450647b08bdc1f0c73aa7ab32a8974de2..26227efd2a346303ca44f4ead58424670e869938 100644
---- a/src/models/common/dflash2.h
-+++ b/src/models/common/dflash2.h
-@@ -579,8 +579,8 @@ class DFlash2 final : public draft::Drafter {
-     draft::Proposal override_proposal(std::span<const int32_t> tokens, Stream stream);
-     void set_sampling(int32_t top_k, float top_p) noexcept override;
-     bool supports_tree_mode() const noexcept override {
--        return cfg_.block_size == seppia::kernels::k_max_tree_nodes && max_tokens_ == 7 &&
--               cfg_.selector_top_k <= 16;
-+        return allow_tree_mode_ && cfg_.block_size == seppia::kernels::k_max_tree_nodes &&
-+               max_tokens_ == 7 && cfg_.selector_top_k <= 16;
-     }
-     void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
-                        int max_width) noexcept override;
-@@ -726,6 +726,7 @@ class DFlash2 final : public draft::Drafter {
-     bool graph_ready_ = false;
-     bool tree_graph_ready_ = false;
- 
-+    bool allow_tree_mode_ = true;
-     bool tree_mode_ = false;
-     float tree_temp_ = 0.0f;
-     float tree_depth_decay_ = 0.95f;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index 6e8a96e48e4484e5e12f82c3e77e81a2370fdf92..c40fc8efd38befc787ed705faf1d2c8b495d0979 100644
 --- a/src/models/common/model.h
