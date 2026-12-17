@@ -40,6 +40,13 @@ jobs:
             -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
           "$RUNNER_TEMP/ple_hash_test"
 
+      - name: Run checkpoint regression tests on CPU
+        working-directory: seppia-src
+        run: |
+          cmake --preset cpu-tests -G Ninja
+          cmake --build --preset cpu-tests --target test_models_kv_pool test_engine_loop --parallel 4
+          ctest --test-dir build-cpu -R '^(models_kv_pool|engine_loop)$' --output-on-failure --no-tests=error
+
   build-orin-sm87:
     needs: preflight
     if: >-
