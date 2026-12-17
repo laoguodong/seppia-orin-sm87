@@ -739,7 +739,7 @@ index 9d37d20a581b1d2939b571daf21f725fb89c003a..c0fbec41cdcebd82036dfd57fc057364
  
  class Scheduler {
 diff --git a/src/kernels/common/pdl.cuh b/src/kernels/common/pdl.cuh
-index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7b2eeca2f 100644
+index 11e072c131870d1053b0aed55bb91ca00f30cd5b..4295da76474aba6f80c713d87dc0b9159f454622 100644
 --- a/src/kernels/common/pdl.cuh
 +++ b/src/kernels/common/pdl.cuh
 @@ -56,6 +56,131 @@ __device__ __forceinline__ void pdl_wait_fenced(uint32_t zero_opaque) {
@@ -748,7 +748,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
  
 +// GPU-scope relaxed loads bypass stale L1/RO lines across PDL and multi-layer graph replays.
 +__device__ __forceinline__ int32_t pdl_load_gpu_relaxed_i32(const int32_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    int32_t v;
 +    asm volatile("ld.relaxed.gpu.global.s32 %0, [%1];" : "=r"(v) : "l"(ptr));
 +    return v;
@@ -758,7 +758,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint32_t pdl_load_gpu_relaxed_u32(const uint32_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    uint32_t v;
 +    asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
 +    return v;
@@ -768,7 +768,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint8_t pdl_load_gpu_relaxed_u8(const uint8_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    unsigned int v;
 +    asm volatile("ld.relaxed.gpu.global.u8 %0, [%1];" : "=r"(v) : "l"(ptr));
 +    return static_cast<uint8_t>(v);
@@ -778,7 +778,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint16_t pdl_load_gpu_relaxed_u16(const uint16_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    unsigned short v;
 +    asm volatile("ld.relaxed.gpu.global.u16 %0, [%1];" : "=h"(v) : "l"(ptr));
 +    return static_cast<uint16_t>(v);
@@ -788,7 +788,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ int64_t pdl_load_gpu_relaxed_i64(const int64_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    long long v;
 +    asm volatile("ld.global.s64 %0, [%1];" : "=l"(v) : "l"(ptr));
 +    return static_cast<int64_t>(v);
@@ -798,7 +798,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint64_t pdl_load_gpu_relaxed_u64(const uint64_t* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    unsigned long long v;
 +    asm volatile("ld.relaxed.gpu.global.u64 %0, [%1];" : "=l"(v) : "l"(ptr));
 +    return static_cast<uint64_t>(v);
@@ -808,7 +808,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ float pdl_load_gpu_relaxed_f32(const float* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    float v;
 +    asm volatile("ld.relaxed.gpu.global.f32 %0, [%1];" : "=f"(v) : "l"(ptr));
 +    return v;
@@ -818,7 +818,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ float2 pdl_load_gpu_relaxed_f32x2(const float2* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    float2 v;
 +    asm volatile("ld.relaxed.gpu.global.v2.f32 {%0,%1}, [%2];" : "=f"(v.x), "=f"(v.y) : "l"(ptr));
 +    return v;
@@ -828,7 +828,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ float4 pdl_load_gpu_relaxed_f32x4(const float4* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    float4 v;
 +    asm volatile("ld.relaxed.gpu.global.v4.f32 {%0,%1,%2,%3}, [%4];"
 +                 : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
@@ -840,7 +840,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint2 pdl_load_gpu_relaxed_u2(const void* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    uint2 v;
 +    asm volatile("ld.relaxed.gpu.global.v2.u32 {%0,%1}, [%2];" : "=r"(v.x), "=r"(v.y) : "l"(ptr));
 +    return v;
@@ -850,7 +850,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ int2 pdl_load_gpu_relaxed_i32x2(const int2* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    int2 v;
 +    asm volatile("ld.relaxed.gpu.global.v2.s32 {%0,%1}, [%2];" : "=r"(v.x), "=r"(v.y) : "l"(ptr));
 +    return v;
@@ -860,7 +860,7 @@ index 11e072c131870d1053b0aed55bb91ca00f30cd5b..57d6cf3823701a2e89490cb30ac246c7
 +}
 +
 +__device__ __forceinline__ uint4 pdl_load_gpu_relaxed_u4(const void* ptr) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 +    uint4 v;
 +    asm volatile("ld.relaxed.gpu.global.v4.u32 {%0,%1,%2,%3}, [%4];"
 +                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
@@ -941,190 +941,433 @@ index 38a57463be140f98450bbd4d9625fcb42ff6fd00..f380e11b6b4773c6c368ad98d3da5e53
  __device__ __forceinline__ float4 load_bf16x4_cg(const __nv_bfloat16* p) {
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 diff --git a/src/kernels/gdn/recurrent.cu b/src/kernels/gdn/recurrent.cu
-index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719d426eaed 100644
+index aa29c675c40bf91e96f87e30869403015c4298ca..0a8b91dd064bf218f7ee351136668c7e764350ea 100644
 --- a/src/kernels/gdn/recurrent.cu
 +++ b/src/kernels/gdn/recurrent.cu
-@@ -15,6 +15,11 @@ constexpr int k_warps = 4;
+@@ -15,6 +15,175 @@ constexpr int k_warps = 4;
  constexpr int k_rows_per_warp = 2;
  constexpr int k_cta_rows = k_warps * k_rows_per_warp;
  constexpr int k_threads = k_warps * 32;
-+constexpr int k_s4_warps = 16;
-+constexpr int k_s4_rows_per_warp = 2;
-+constexpr int k_s4_cta_rows = k_s4_warps * k_s4_rows_per_warp;
-+constexpr int k_s4_threads = k_s4_warps * 32;
-+constexpr int k_s4_chunk = 8;
++constexpr int k_g16_warps = 4;
++constexpr int k_g16_rows_per_warp = 4;
++constexpr int k_g16_cta_rows = k_g16_warps * k_g16_rows_per_warp;
++constexpr int k_g16_threads = k_g16_warps * 32;
++constexpr int k_g16_chunk = 8;
++constexpr int k_c16_rec_warps = 8;
++constexpr int k_c16_rows_per_warp = 2;
++constexpr int k_c16_cta_rows = k_c16_rec_warps * k_c16_rows_per_warp;
++constexpr int k_c16_threads = (k_c16_rec_warps + 1) * 32;
++constexpr int k_c16_chunk = 8;
++
++__device__ __forceinline__ float gdn_row_sums(const float (&partial)[4], int lane) {
++    const bool upper16 = (lane & 16) != 0;
++    const float pair0 = (upper16 ? partial[2] : partial[0]) +
++                        __shfl_xor_sync(0xFFFFFFFFu, upper16 ? partial[0] : partial[2], 16);
++    const float pair1 = (upper16 ? partial[3] : partial[1]) +
++                        __shfl_xor_sync(0xFFFFFFFFu, upper16 ? partial[1] : partial[3], 16);
++    const bool upper8 = (lane & 8) != 0;
++    float sum =
++        (upper8 ? pair1 : pair0) + __shfl_xor_sync(0xFFFFFFFFu, upper8 ? pair0 : pair1, 8);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 4);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 2);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 1);
++    return sum;
++}
++
++__device__ __forceinline__ float gdn_2row_sums(float a0, float a1, int lane) {
++    const bool upper16 = (lane & 16) != 0;
++    float sum =
++        (upper16 ? a1 : a0) + __shfl_xor_sync(0xFFFFFFFFu, upper16 ? a0 : a1, 16);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 8);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 4);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 2);
++    sum += __shfl_xor_sync(0xFFFFFFFFu, sum, 1);
++    return sum;
++}
++
++template <class V>
++__device__ __forceinline__ void gdn_update_2rows(typename V::Vec& s0, typename V::Vec& s1,
++                                                 typename V::Vec kv, float decay, float beta_t,
++                                                 float v_owned, int lane) {
++    s0 = V::scale(s0, decay);
++    s1 = V::scale(s1, decay);
++    const float kv_mem = gdn_2row_sums(V::dot(s0, kv), V::dot(s1, kv), lane);
++    const float delta_owned = (v_owned - kv_mem) * beta_t;
++    const float d0 = __shfl_sync(0xFFFFFFFFu, delta_owned, 0);
++    const float d1 = __shfl_sync(0xFFFFFFFFu, delta_owned, 16);
++    s0 = V::fma(kv, d0, s0);
++    s1 = V::fma(kv, d1, s1);
++}
++
++template <class V>
++__device__ __forceinline__ void gdn_step_2rows_out(typename V::Vec& s0, typename V::Vec& s1,
++                                                   typename V::Vec qv, typename V::Vec kv,
++                                                   float decay, float beta_t, float v_owned,
++                                                   int lane, __nv_bfloat16* __restrict__ out_ptr) {
++    gdn_update_2rows<V>(s0, s1, kv, decay, beta_t, v_owned, lane);
++    const float o_owned = gdn_2row_sums(V::dot(s0, qv), V::dot(s1, qv), lane);
++    const float o0 = __shfl_sync(0xFFFFFFFFu, o_owned, 0);
++    const float o1 = __shfl_sync(0xFFFFFFFFu, o_owned, 16);
++    if (lane == 0) {
++        detail::store_out_pair<__nv_bfloat16>(out_ptr, o0, o1);
++    }
++}
++
++template <bool k_evict>
++__device__ __forceinline__ float4 load_state_f32x4_256b(const float* p) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
++    float4 r;
++    if constexpr (k_evict) {
++        if constexpr (l2::k_hinted<l2::Evict::first>) {
++            const uint64_t pol = l2::policy<l2::Evict::first>();
++            asm volatile(
++                "ld.global.L1::no_allocate.L2::cache_hint.L2::256B.v4.f32 {%0,%1,%2,%3}, [%4], %5;"
++                : "=f"(r.x), "=f"(r.y), "=f"(r.z), "=f"(r.w)
++                : "l"(p), "l"(pol)
++                : "memory");
++        } else {
++            asm volatile("ld.global.cg.L2::256B.v4.f32 {%0,%1,%2,%3}, [%4];"
++                         : "=f"(r.x), "=f"(r.y), "=f"(r.z), "=f"(r.w)
++                         : "l"(p)
++                         : "memory");
++        }
++    } else {
++        if constexpr (l2::k_hinted<l2::Evict::last>) {
++            const uint64_t pol = l2::policy<l2::Evict::last>();
++            asm volatile(
++                "ld.global.L1::no_allocate.L2::cache_hint.L2::256B.v4.f32 {%0,%1,%2,%3}, [%4], %5;"
++                : "=f"(r.x), "=f"(r.y), "=f"(r.z), "=f"(r.w)
++                : "l"(p), "l"(pol)
++                : "memory");
++        } else {
++            asm volatile("ld.global.cg.L2::256B.v4.f32 {%0,%1,%2,%3}, [%4];"
++                         : "=f"(r.x), "=f"(r.y), "=f"(r.z), "=f"(r.w)
++                         : "l"(p)
++                         : "memory");
++        }
++    }
++    return r;
++#else
++    return *reinterpret_cast<const float4*>(p);
++#endif
++}
++
++template <class V>
++__device__ __forceinline__ void gdn_update_4rows(typename V::Vec (&s)[4], typename V::Vec kv,
++                                                 float decay, float beta_t, float v_owned,
++                                                 int lane) {
++    float pk[4];
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        s[r] = V::scale(s[r], decay);
++        pk[r] = V::dot(s[r], kv);
++    }
++    const float kv_mem = gdn_row_sums(pk, lane);
++    const float delta_owned = (v_owned - kv_mem) * beta_t;
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const float delta = __shfl_sync(0xFFFFFFFFu, delta_owned, r * 8);
++        s[r] = V::fma(kv, delta, s[r]);
++    }
++}
++
++template <class V>
++__device__ __forceinline__ void gdn_step_4rows_out(typename V::Vec (&s)[4], typename V::Vec qv,
++                                                   typename V::Vec kv, float decay, float beta_t,
++                                                   float v_owned, int lane,
++                                                   __nv_bfloat16* __restrict__ out_ptr) {
++    gdn_update_4rows<V>(s, kv, decay, beta_t, v_owned, lane);
++    float pq[4];
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        pq[r] = V::dot(s[r], qv);
++    }
++    const float o_owned = gdn_row_sums(pq, lane);
++    const float o0 = __shfl_sync(0xFFFFFFFFu, o_owned, 0);
++    const float o1 = __shfl_sync(0xFFFFFFFFu, o_owned, 8);
++    const float o2 = __shfl_sync(0xFFFFFFFFu, o_owned, 16);
++    const float o3 = __shfl_sync(0xFFFFFFFFu, o_owned, 24);
++    if (lane == 0) {
++        const __nv_bfloat162 p0 = __floats2bfloat162_rn(o0, o1);
++        const __nv_bfloat162 p1 = __floats2bfloat162_rn(o2, o3);
++        *reinterpret_cast<uint2*>(out_ptr) =
++            make_uint2(*reinterpret_cast<const uint32_t*>(&p0),
++                       *reinterpret_cast<const uint32_t*>(&p1));
++    }
++}
++
++template <class DstFn>
++__device__ __forceinline__ void conv1d_chunk_ch(
++    const __nv_bfloat16* __restrict__ qkv_raw, int qkv_stride, const float* __restrict__ conv_w,
++    int conv_ch, int base, int chunk, std::size_t qkv_dim_sz,
++    __nv_bfloat16* __restrict__ cin_dst, __nv_bfloat16* __restrict__ qkv_dst, bool write_cin,
++    bool write_qkv, float& h0, float& h1, float& h2, DstFn&& store_y) {
++    const float4 cw = detail::load_conv_w4(conv_w, conv_ch);
++    for (int c = 0; c < chunk; ++c) {
++        const std::size_t t_sz = static_cast<std::size_t>(base + c);
++        const __nv_bfloat16 x_raw = qkv_raw[t_sz * qkv_stride + conv_ch];
++        if (write_cin) cin_dst[t_sz * qkv_dim_sz + conv_ch] = x_raw;
++        const float xt = __bfloat162float(x_raw);
++        const float acc = fmaf(cw.w, xt, fmaf(cw.z, h2, fmaf(cw.y, h1, cw.x * h0)));
++        h0 = h1;
++        h1 = h2;
++        h2 = xt;
++        const __nv_bfloat16 y_bf16 = __float2bfloat16_rn(silu_f32(acc));
++        if (write_qkv) qkv_dst[t_sz * qkv_dim_sz + conv_ch] = y_bf16;
++        store_y(c, y_bf16);
++    }
++}
  
  __global__ void __launch_bounds__(k_gate_threads)
  compute_gates_kernel(const __nv_bfloat16* __restrict__ a, const __nv_bfloat16* __restrict__ b,
-@@ -734,6 +739,749 @@ recurrent_step_deferred_norm_gated_128_kernel(
-     pdl_trigger();
+@@ -578,8 +747,8 @@ recurrent_step_conv_norm_gated_128_q8_kernel(
  }
  
-+template <bool k_tiled_heads, bool k_is_tree, bool k_emit_q8, bool k_evict_state>
-+__global__ void __launch_bounds__(k_s4_threads, k_is_tree ? 1 : 2)
-+recurrent_step_deferred_norm_gated_128_s4_kernel(
-+    const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ k,
-+    const __nv_bfloat16* __restrict__ v, int q_stride, int k_stride, int v_stride,
-+    const __nv_bfloat16* __restrict__ a, const __nv_bfloat16* __restrict__ b,
-+    const float* __restrict__ a_log, const float* __restrict__ dt_bias, bool a_is_neg_exp,
-+    int gate_stride, const float* __restrict__ state_in, const __nv_bfloat16* __restrict__ z,
-+    int z_stride, const float* __restrict__ norm_w, __nv_bfloat16* __restrict__ out,
-+    int32_t* __restrict__ q8_qs, float2* __restrict__ q8_ds, int32_t* __restrict__ head_counters,
-+    int k_heads, int v_heads, int v_per_k, int tokens, float eps,
-+    const TreeSpec* __restrict__ tree_spec) {
-+    using V = VecTraits<128>;
-+    using Vec = typename V::Vec;
-+    constexpr int k_head_dim = 128;
-+    constexpr int k_elems = V::k_elems;
-+    const float inv_sqrt_d = rsqrtf(static_cast<float>(k_head_dim));
-+
-+    __shared__ int s_is_last;
-+    __shared__ __align__(16) float4 s_q[k_s4_chunk][32];
-+    __shared__ __align__(16) float4 s_k[k_s4_chunk][32];
-+    __shared__ __align__(16) __nv_bfloat16 s_v[k_s4_chunk][k_s4_cta_rows];
-+    __shared__ float s_decay[k_s4_chunk];
-+    __shared__ float s_beta[k_s4_chunk];
+ template <bool k_tiled_heads, bool k_is_tree, bool k_emit_q8, bool k_evict_state>
+-__global__ void __launch_bounds__(k_threads, 6)
+-recurrent_step_deferred_norm_gated_128_kernel(
++__global__ void __launch_bounds__(k_g16_threads, k_is_tree ? 2 : 4)
++recurrent_step_deferred_norm_gated_128_g16_kernel(
+     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ k,
+     const __nv_bfloat16* __restrict__ v, int q_stride, int k_stride, int v_stride,
+     const __nv_bfloat16* __restrict__ a, const __nv_bfloat16* __restrict__ b,
+@@ -593,23 +762,24 @@ recurrent_step_deferred_norm_gated_128_kernel(
+     using Vec = typename V::Vec;
+     constexpr int k_head_dim = 128;
+     constexpr int k_elems = V::k_elems;
+-    constexpr int k_chunk = 4;
+     const float inv_sqrt_d = rsqrtf(static_cast<float>(k_head_dim));
+ 
+     __shared__ int s_is_last;
+-    __shared__ float4 s_q[k_chunk][32];
+-    __shared__ float4 s_k[k_chunk][32];
+-    __shared__ float s_decay[k_chunk];
+-    __shared__ float s_beta[k_chunk];
+-    // Per-lane 3-slot DFS stack (12 KiB) + 4-step chunked preload (4 KiB) = 16.04 KiB -> 6 blocks/SM.
+-    __shared__ float4 sm_stack[k_is_tree ? k_max_tree_stack : 1][k_is_tree ? k_warps : 1]
+-                              [k_is_tree ? 2 : 1][k_is_tree ? 32 : 1];
++    __shared__ __align__(16) float4 s_q[k_g16_chunk][32];
++    __shared__ __align__(16) float4 s_k[k_g16_chunk][32];
++    __shared__ __align__(16) __nv_bfloat16 s_v[k_g16_chunk][k_g16_cta_rows];
++    __shared__ float s_decay[k_g16_chunk];
++    __shared__ float s_beta[k_g16_chunk];
 +    extern __shared__ __align__(16) float4 sm_dyn[];
-+
-+    const int h = static_cast<int>(blockIdx.x);
-+    const int hk = detail::key_head_of<k_tiled_heads>(h, k_heads, v_per_k);
+ 
+     const int h = static_cast<int>(blockIdx.x);
+     const int hk = detail::key_head_of<k_tiled_heads>(h, k_heads, v_per_k);
+-    const int wid = static_cast<int>(threadIdx.x) >> 5;
+-    const int lane = static_cast<int>(threadIdx.x) & 31;
+-    const int j0 = static_cast<int>(blockIdx.y) * k_cta_rows + wid * k_rows_per_warp;
 +    const int tid = static_cast<int>(threadIdx.x);
 +    const int wid = tid >> 5;
 +    const int lane = tid & 31;
-+    const int j_base = static_cast<int>(blockIdx.y) * k_s4_cta_rows;
-+    const int j0 = j_base + wid * k_s4_rows_per_warp;
-+    const int i0 = lane * k_elems;
-+
-+    const std::size_t state_head_stride =
-+        static_cast<std::size_t>(k_head_dim) * static_cast<std::size_t>(k_head_dim);
-+    const std::size_t off0 = static_cast<std::size_t>(h) * state_head_stride +
-+                             static_cast<std::size_t>(j0) * k_head_dim +
-+                             static_cast<std::size_t>(i0);
-+    const std::size_t off1 = off0 + static_cast<std::size_t>(k_head_dim);
-+
-+    Vec s0 = state_in ? V::template load_state<float, k_evict_state>(state_in + off0) : V::zero();
-+    Vec s1 = state_in ? V::template load_state<float, k_evict_state>(state_in + off1) : V::zero();
-+
-+    const float neg_a = a_is_neg_exp ? a_log[h] : -expf(a_log[h]);
-+    const float dt_b = dt_bias[h];
-+
-+    pdl_wait();
-+    uint64_t load_slots_u64 = 0ULL;
-+    uint64_t save_slots_u64 = 0ULL;
-+    if constexpr (k_is_tree) {
-+        const auto* ld32 = reinterpret_cast<const int32_t*>(tree_spec->load_slot);
-+        const auto* sv32 = reinterpret_cast<const int32_t*>(tree_spec->save_slot);
++    const int owned_r = (lane >> 3) & 3;
++    const int j_base = static_cast<int>(blockIdx.y) * k_g16_cta_rows;
++    const int j0 = j_base + wid * k_g16_rows_per_warp;
+     const int i0 = lane * k_elems;
+ 
+     const std::size_t state_head_stride =
+@@ -617,10 +787,14 @@ recurrent_step_deferred_norm_gated_128_kernel(
+     const std::size_t off0 = static_cast<std::size_t>(h) * state_head_stride +
+                              static_cast<std::size_t>(j0) * k_head_dim +
+                              static_cast<std::size_t>(i0);
+-    const std::size_t off1 = off0 + static_cast<std::size_t>(k_head_dim);
+ 
+-    Vec s0 = state_in ? V::template load_state<float, k_evict_state>(state_in + off0) : V::zero();
+-    Vec s1 = state_in ? V::template load_state<float, k_evict_state>(state_in + off1) : V::zero();
++    Vec s[4];
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        s[r] = state_in ? load_state_f32x4_256b<k_evict_state>(
++                              state_in + off0 + static_cast<std::size_t>(r) * k_head_dim)
++                        : V::zero();
++    }
+ 
+     const float neg_a = a_is_neg_exp ? a_log[h] : -expf(a_log[h]);
+     const float dt_b = dt_bias[h];
+@@ -629,34 +803,43 @@ recurrent_step_deferred_norm_gated_128_kernel(
+     uint64_t load_slots_u64 = 0ULL;
+     uint64_t save_slots_u64 = 0ULL;
+     if constexpr (k_is_tree) {
+-        static_assert(alignof(TreeSpec) >= 4);
+-        static_assert((offsetof(TreeSpec, load_slot) % 4) == 0);
+-        static_assert((offsetof(TreeSpec, save_slot) % 4) == 0);
+         const auto* ld32 = reinterpret_cast<const int32_t*>(tree_spec->load_slot);
+         const auto* sv32 = reinterpret_cast<const int32_t*>(tree_spec->save_slot);
+-        load_slots_u64 = static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(ld32))) |
+-                         (static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(ld32 + 1))) << 32);
+-        save_slots_u64 = static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(sv32))) |
+-                         (static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(sv32 + 1))) << 32);
 +        load_slots_u64 =
-+            static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(ld32))) |
-+            (static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(ld32 + 1))) << 32);
++            static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(ld32))) |
++            (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(ld32 + 1)))
++             << 32);
 +        save_slots_u64 =
-+            static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(sv32))) |
-+            (static_cast<uint64_t>(static_cast<uint32_t>(pdl_ldg_dep_i32(sv32 + 1))) << 32);
++            static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(sv32))) |
++            (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(sv32 + 1)))
++             << 32);
 +    } else {
 +        (void)tree_spec;
-+    }
-+
-+    constexpr int k_stack_slot_stride = k_s4_warps * 2 * 32;
-+    const int stack_lane_off = (wid * 2) * 32 + lane;
-+    for (int base = 0; base < tokens; base += k_s4_chunk) {
-+        const int chunk = min(k_s4_chunk, tokens - base);
-+        if (wid < chunk) {
-+            const int t_p = base + wid;
-+            Vec qv_p = V::load_bf16(q + static_cast<std::size_t>(t_p) * q_stride +
-+                                    static_cast<std::size_t>(hk) * k_head_dim + i0);
-+            Vec kv_p = V::load_bf16(k + static_cast<std::size_t>(t_p) * k_stride +
-+                                    static_cast<std::size_t>(hk) * k_head_dim + i0);
-+            s_v[wid][lane] =
-+                v[static_cast<std::size_t>(t_p) * v_stride +
-+                  static_cast<std::size_t>(h) * k_head_dim + j_base + lane];
-+            const float qinv_p = rsqrtf(warp_reduce_sum(V::dot(qv_p, qv_p)) + eps) * inv_sqrt_d;
-+            const float kinv_p = rsqrtf(warp_reduce_sum(V::dot(kv_p, kv_p)) + eps);
-+            s_q[wid][lane] = V::scale(qv_p, qinv_p);
-+            s_k[wid][lane] = V::scale(kv_p, kinv_p);
-+            if (lane == 0) {
-+                const std::size_t gh = static_cast<std::size_t>(t_p) * gate_stride + h;
-+                const float g_val = neg_a * softplus_f32(__bfloat162float(a[gh]) + dt_b);
-+                s_decay[wid] = expf(g_val);
-+                s_beta[wid] = sigmoid_f32(__bfloat162float(b[gh]));
+     }
+ 
+-    for (int base = 0; base < tokens; base += k_chunk) {
+-        const int chunk = min(k_chunk, tokens - base);
+-        if (wid < chunk) {
+-            const int t_p = base + wid;
++    constexpr int k_stack_slot_stride = k_g16_warps * 4 * 32;
++    const int stack_lane_off = (wid * 4) * 32 + lane;
++    for (int base = 0; base < tokens; base += k_g16_chunk) {
++        const int chunk = min(k_g16_chunk, tokens - base);
++        for (int c = wid; c < chunk; c += k_g16_warps) {
++            const int t_p = base + c;
+             Vec qv_p = V::load_bf16(q + static_cast<std::size_t>(t_p) * q_stride +
+                                     static_cast<std::size_t>(hk) * k_head_dim + i0);
+             Vec kv_p = V::load_bf16(k + static_cast<std::size_t>(t_p) * k_stride +
+                                     static_cast<std::size_t>(hk) * k_head_dim + i0);
++            if (lane < k_g16_cta_rows) {
++                s_v[c][lane] = v[static_cast<std::size_t>(t_p) * v_stride +
++                                 static_cast<std::size_t>(h) * k_head_dim + j_base + lane];
 +            }
-+        }
-+        __syncthreads();
-+
-+        for (int c = 0; c < chunk; ++c) {
-+            const int t = base + c;
-+            if constexpr (k_is_tree) {
-+                if (t > 0) {
-+                    const int ld =
-+                        static_cast<int>(static_cast<int8_t>((load_slots_u64 >> (t * 8)) & 0xFFu));
-+                    if (ld >= 0) {
+             const float qinv_p = rsqrtf(warp_reduce_sum(V::dot(qv_p, qv_p)) + eps) * inv_sqrt_d;
+             const float kinv_p = rsqrtf(warp_reduce_sum(V::dot(kv_p, kv_p)) + eps);
+-            s_q[wid][lane] = V::scale(qv_p, qinv_p);
+-            s_k[wid][lane] = V::scale(kv_p, kinv_p);
++            s_q[c][lane] = V::scale(qv_p, qinv_p);
++            s_k[c][lane] = V::scale(kv_p, kinv_p);
+             if (lane == 0) {
+                 const std::size_t gh = static_cast<std::size_t>(t_p) * gate_stride + h;
+                 const float g_val = neg_a * softplus_f32(__bfloat162float(a[gh]) + dt_b);
+-                s_decay[wid] = expf(g_val);
+-                s_beta[wid] = sigmoid_f32(__bfloat162float(b[gh]));
++                s_decay[c] = expf(g_val);
++                s_beta[c] = sigmoid_f32(__bfloat162float(b[gh]));
+             }
+         }
+         __syncthreads();
+@@ -668,52 +851,32 @@ recurrent_step_deferred_norm_gated_128_kernel(
+                     const int ld =
+                         static_cast<int>(static_cast<int8_t>((load_slots_u64 >> (t * 8)) & 0xFFu));
+                     if (ld >= 0) {
+-                        s0 = sm_stack[ld][wid][0][lane];
+-                        s1 = sm_stack[ld][wid][1][lane];
 +                        const int base_off = ld * k_stack_slot_stride + stack_lane_off;
-+                        s0 = sm_dyn[base_off];
-+                        s1 = sm_dyn[base_off + 32];
-+                    }
-+                }
-+            }
-+            const Vec qv = s_q[c][lane];
-+            const Vec kv = s_k[c][lane];
-+            const float decay = s_decay[c];
-+            const float beta_t = s_beta[c];
-+            const float2 vf = __bfloat1622float2(
-+                *reinterpret_cast<const __nv_bfloat162*>(&s_v[c][wid * k_s4_rows_per_warp]));
-+            s0 = V::scale(s0, decay);
-+            s1 = V::scale(s1, decay);
-+            const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
-+            const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
-+            s0 = V::fma(kv, (vf.x - kv_mem0) * beta_t, s0);
-+            s1 = V::fma(kv, (vf.y - kv_mem1) * beta_t, s1);
-+            const float o0 = warp_reduce_sum(V::dot(s0, qv));
-+            const float o1 = warp_reduce_sum(V::dot(s1, qv));
-+            if (lane == 0) {
-+                const int row = t * v_heads + h;
-+                const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+                detail::store_out_pair<__nv_bfloat16>(out + row_base + j0, o0, o1);
-+            }
-+            if constexpr (k_is_tree) {
-+                const int sv =
-+                    static_cast<int>(static_cast<int8_t>((save_slots_u64 >> (t * 8)) & 0xFFu));
-+                if (sv >= 0) {
++#pragma unroll
++                        for (int r = 0; r < 4; ++r) s[r] = sm_dyn[base_off + r * 32];
+                     }
+                 }
+             }
+-
+-            const Vec qv = s_q[c][lane];
+-            const Vec kv = s_k[c][lane];
+-            const float decay = s_decay[c];
+-            const float beta_t = s_beta[c];
+-
+-            s0 = V::scale(s0, decay);
+-            s1 = V::scale(s1, decay);
+-            const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
+-            const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
+-            const std::size_t v_base =
+-                static_cast<std::size_t>(t) * v_stride + static_cast<std::size_t>(h) * k_head_dim + j0;
+-            const float2 vf =
+-                __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(v + v_base));
+-            const float delta0 = (vf.x - kv_mem0) * beta_t;
+-            const float delta1 = (vf.y - kv_mem1) * beta_t;
+-            s0 = V::fma(kv, delta0, s0);
+-            s1 = V::fma(kv, delta1, s1);
+-
+-            const float o0 = warp_reduce_sum(V::dot(s0, qv));
+-            const float o1 = warp_reduce_sum(V::dot(s1, qv));
+             const int row = t * v_heads + h;
+             const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
+-            if (lane == 0) {
+-                detail::store_out_pair<__nv_bfloat16>(out + row_base + j0, o0, o1);
+-            }
+-
++            gdn_step_4rows_out<V>(s, s_q[c][lane], s_k[c][lane], s_decay[c], s_beta[c],
++                                  __bfloat162float(s_v[c][wid * 4 + owned_r]), lane,
++                                  out + row_base + j0);
+             if constexpr (k_is_tree) {
+                 const int sv =
+                     static_cast<int>(static_cast<int8_t>((save_slots_u64 >> (t * 8)) & 0xFFu));
+                 if (sv >= 0) {
+-                    sm_stack[sv][wid][0][lane] = s0;
+-                    sm_stack[sv][wid][1][lane] = s1;
 +                    const int base_off = sv * k_stack_slot_stride + stack_lane_off;
-+                    sm_dyn[base_off] = s0;
-+                    sm_dyn[base_off + 32] = s1;
-+                }
-+            }
-+        }
-+        if (base + k_s4_chunk < tokens) __syncthreads();
-+    }
-+
-+    __syncthreads();
++#pragma unroll
++                    for (int r = 0; r < 4; ++r) sm_dyn[base_off + r * 32] = s[r];
+                 }
+             }
+         }
+-        if (base + k_chunk < tokens) __syncthreads();
++        if (base + k_g16_chunk < tokens) __syncthreads();
+     }
+ 
+     __syncthreads();
+-    if (threadIdx.x == 0) {
 +    if (tid == 0) {
-+        __threadfence();
-+        const int prev = atomicAdd(head_counters + h, 1);
-+        s_is_last = (prev == static_cast<int>(gridDim.y) - 1) ? 1 : 0;
-+    }
-+    __syncthreads();
-+
-+    if (s_is_last) {
+         __threadfence();
+         const int prev = atomicAdd(head_counters + h, 1);
+         s_is_last = (prev == static_cast<int>(gridDim.y) - 1) ? 1 : 0;
+@@ -721,8 +884,8 @@ recurrent_step_deferred_norm_gated_128_kernel(
+     __syncthreads();
+ 
+     if (s_is_last) {
+-        if (threadIdx.x == 0) head_counters[h] = 0;
+-        for (int t = wid; t < tokens; t += k_warps) {
 +        if (tid == 0) head_counters[h] = 0;
-+        for (int t = wid; t < tokens; t += k_s4_warps) {
-+            const int row = t * v_heads + h;
-+            const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+            const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
-+                                      static_cast<std::size_t>(h) * k_head_dim;
-+            detail::rms_norm_gated_128_warp<__nv_bfloat16, float, k_emit_q8, true>(
-+                out + row_base, z + z_off, norm_w, row, eps, out + row_base, q8_qs, q8_ds, lane);
-+        }
-+    }
-+    pdl_trigger();
-+}
-+
++        for (int t = wid; t < tokens; t += k_g16_warps) {
+             const int row = t * v_heads + h;
+             const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
+             const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
+@@ -734,6 +897,581 @@ recurrent_step_deferred_norm_gated_128_kernel(
+     pdl_trigger();
+ }
+ 
 +template <class T>
 +__device__ __forceinline__ T* pick_bank(T* b0, T* b1, int bank) {
 +    return bank ? b1 : b0;
 +}
 +
++template <bool k_deferred_fold>
++__device__ __forceinline__ void init_conv_hist_solo(const float* __restrict__ prev_cs,
++                                                    float* __restrict__ cur_cs,
++                                                    const __nv_bfloat16* __restrict__ prev_cin,
++                                                    const TreeCommit* __restrict__ prev_commit,
++                                                    int prev_n, int prev_qkv_stride, int conv_ch,
++                                                    std::size_t qkv_dim_sz, bool write_cs,
++                                                    float& h0, float& h1, float& h2) {
++    h0 = prev_cs ? prev_cs[0u * qkv_dim_sz + conv_ch] : 0.0f;
++    h1 = prev_cs ? prev_cs[1u * qkv_dim_sz + conv_ch] : 0.0f;
++    h2 = prev_cs ? prev_cs[2u * qkv_dim_sz + conv_ch] : 0.0f;
++    if constexpr (k_deferred_fold) {
++        if (prev_n > 0) {
++            const int start_step = prev_n > 3 ? (prev_n - 3) : 0;
++            for (int step = start_step; step < prev_n; ++step) {
++                const int idx = static_cast<int>(prev_commit->path[step]);
++                h0 = h1;
++                h1 = h2;
++                h2 = __bfloat162float(
++                    prev_cin[static_cast<std::size_t>(idx) * prev_qkv_stride + conv_ch]);
++            }
++        }
++        if (write_cs && cur_cs != nullptr) {
++            cur_cs[0u * qkv_dim_sz + conv_ch] = h0;
++            cur_cs[1u * qkv_dim_sz + conv_ch] = h1;
++            cur_cs[2u * qkv_dim_sz + conv_ch] = h2;
++        }
++    } else {
++        (void)cur_cs;
++        (void)prev_cin;
++        (void)prev_commit;
++        (void)prev_n;
++        (void)prev_qkv_stride;
++        (void)write_cs;
++    }
++}
++
 +template <bool k_tiled_heads, bool k_emit_q8, bool k_evict_state, bool k_deferred_fold = false>
-+__global__ void __launch_bounds__(k_s4_threads, 2)
-+conv1d_recurrent_deferred_norm_gated_128_s4_kernel(
++__global__ void __launch_bounds__(k_c16_threads, 3)
++conv1d_recurrent_deferred_norm_gated_128_g16_kernel(
 +    const __nv_bfloat16* __restrict__ qkv_raw, int qkv_stride, const float* __restrict__ conv_w,
 +    const float* __restrict__ conv_state_in, __nv_bfloat16* __restrict__ qkv_conv_stash,
 +    __nv_bfloat16* __restrict__ conv_in_stash, const __nv_bfloat16* __restrict__ a,
@@ -1138,17 +1381,17 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    using Vec = typename V::Vec;
 +    constexpr int k_head_dim = 128;
 +    constexpr int k_elems = V::k_elems;
++    constexpr int k_conv_threads_cta = 2 * k_head_dim + k_c16_cta_rows;
 +    const float inv_sqrt_d = rsqrtf(static_cast<float>(k_head_dim));
 +
 +    __shared__ int s_is_last;
 +    __shared__ int s_cur_bank;
 +    __shared__ int s_prev_n;
-+    __shared__ __align__(16) float s_q[k_s4_chunk][k_head_dim];
-+    __shared__ __align__(16) float s_k[k_s4_chunk][k_head_dim];
-+    __shared__ __align__(16) __nv_bfloat16 s_v[k_s4_chunk][k_s4_cta_rows];
-+    __shared__ float s_hist[3][2 * k_head_dim + k_s4_cta_rows];
-+    __shared__ float s_decay[k_s4_chunk];
-+    __shared__ float s_beta[k_s4_chunk];
++    __shared__ __align__(16) float s_q[k_c16_chunk][k_head_dim];
++    __shared__ __align__(16) float s_k[k_c16_chunk][k_head_dim];
++    __shared__ __align__(16) __nv_bfloat16 s_v[k_c16_chunk][k_c16_cta_rows];
++    __shared__ float s_decay[k_c16_chunk];
++    __shared__ float s_beta[k_c16_chunk];
 +
 +    const int h = static_cast<int>(blockIdx.x);
 +    const int hk = detail::key_head_of<k_tiled_heads>(h, k_heads, v_per_k);
@@ -1157,93 +1400,88 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    const int tid = static_cast<int>(threadIdx.x);
 +    const int wid = tid >> 5;
 +    const int lane = tid & 31;
-+    const int j_base = static_cast<int>(blockIdx.y) * k_s4_cta_rows;
-+    const int j0 = j_base + wid * k_s4_rows_per_warp;
++    const int owned_r = (lane >> 4) & 1;
++    const int j_base = static_cast<int>(blockIdx.y) * k_c16_cta_rows;
++    const int j0 = j_base + wid * k_c16_rows_per_warp;
 +    const int i0 = lane * k_elems;
 +    const int key_dim = k_heads * k_head_dim;
 +    const int qkv_dim = 2 * key_dim + v_heads * k_head_dim;
 +    const std::size_t qkv_dim_sz = static_cast<std::size_t>(qkv_dim);
-+
-+    constexpr int k_conv_threads = 2 * k_head_dim + k_s4_cta_rows;
-+    const int role = tid >> 7;
-+    const int ch_d = tid & 127;
-+    int conv_ch = 0;
-+    if (role == 0) {
-+        conv_ch = hk * k_head_dim + ch_d;
-+    } else if (role == 1) {
-+        conv_ch = key_dim + hk * k_head_dim + ch_d;
-+    } else if (tid < k_conv_threads) {
-+        conv_ch = 2 * key_dim + h * k_head_dim + j_base + ch_d;
-+    }
 +
 +    const std::size_t state_head_stride =
 +        static_cast<std::size_t>(k_head_dim) * static_cast<std::size_t>(k_head_dim);
 +    const std::size_t off0 = static_cast<std::size_t>(h) * state_head_stride +
 +                             static_cast<std::size_t>(j0) * k_head_dim +
 +                             static_cast<std::size_t>(i0);
-+    const std::size_t off1 = off0 + static_cast<std::size_t>(k_head_dim);
-+    Vec s0 = rec_state_io ? V::template load_state<float, k_evict_state>(rec_state_io + off0)
-+                          : V::zero();
-+    Vec s1 = rec_state_io ? V::template load_state<float, k_evict_state>(rec_state_io + off1)
-+                          : V::zero();
++    Vec s0 = V::zero();
++    Vec s1 = V::zero();
++    if (wid < k_c16_rec_warps && rec_state_io != nullptr) {
++        s0 = load_state_f32x4_256b<k_evict_state>(rec_state_io + off0);
++        s1 = load_state_f32x4_256b<k_evict_state>(rec_state_io + off0 + k_head_dim);
++    }
++
++    const int role = tid >> 7;
++    const int ch_d = tid & 127;
++    int conv_ch = 0;
++    bool write_ch = false;
++    if (role == 0) {
++        conv_ch = hk * k_head_dim + ch_d;
++        write_ch = owns_qk;
++    } else if (role == 1) {
++        conv_ch = key_dim + hk * k_head_dim + ch_d;
++        write_ch = owns_qk;
++    } else if (tid < k_conv_threads_cta) {
++        conv_ch = 2 * key_dim + h * k_head_dim + j_base + ch_d;
++        write_ch = true;
++    }
++    float4 cw{};
++    if (tid < k_conv_threads_cta) {
++        cw = detail::load_conv_w4(conv_w, conv_ch);
++    }
 +
 +    const float neg_a = a_is_neg_exp ? a_log[h] : -expf(a_log[h]);
 +    const float dt_b = dt_bias[h];
 +
-+    if constexpr (!k_deferred_fold) {
-+        if (tid < k_conv_threads) {
-+            s_hist[0][tid] = conv_state_in ? conv_state_in[0u * qkv_dim_sz + conv_ch] : 0.0f;
-+            s_hist[1][tid] = conv_state_in ? conv_state_in[1u * qkv_dim_sz + conv_ch] : 0.0f;
-+            s_hist[2][tid] = conv_state_in ? conv_state_in[2u * qkv_dim_sz + conv_ch] : 0.0f;
-+        }
-+    }
-+
 +    pdl_wait();
++    int cur_bank = 0;
++    int prev_n = 0;
 +    if constexpr (k_deferred_fold) {
 +        if (tid == 0) {
-+            s_cur_bank = banks.cur_bank_dev ? (pdl_load_dep_i32(banks.cur_bank_dev) & 1) : 0;
++            s_cur_bank = banks.cur_bank_dev ? (pdl_load_gpu_relaxed_i32(banks.cur_bank_dev) & 1)
++                                            : 0;
 +            s_prev_n =
-+                banks.prev_tree_commit ? pdl_load_dep_i32(&banks.prev_tree_commit->count) : 0;
++                banks.prev_tree_commit ? pdl_load_gpu_relaxed_i32(&banks.prev_tree_commit->count)
++                                       : 0;
 +        }
 +        __syncthreads();
-+        const int cur_bank = s_cur_bank;
-+        const int prev_bank = cur_bank ^ 1;
-+        const int prev_n = s_prev_n;
-+        if (tid < k_conv_threads) {
-+            const float* const prev_cs =
-+                pick_bank(banks.conv_state[0], banks.conv_state[1], prev_bank);
-+            float h0 = prev_cs ? prev_cs[0u * qkv_dim_sz + conv_ch] : 0.0f;
-+            float h1 = prev_cs ? prev_cs[1u * qkv_dim_sz + conv_ch] : 0.0f;
-+            float h2 = prev_cs ? prev_cs[2u * qkv_dim_sz + conv_ch] : 0.0f;
-+            if (prev_n > 0) {
-+                const __nv_bfloat16* const prev_cin =
-+                    pick_bank(banks.conv_in[0], banks.conv_in[1], prev_bank);
-+                const int start_step = prev_n > 3 ? (prev_n - 3) : 0;
-+                for (int step = start_step; step < prev_n; ++step) {
-+                    const int idx = static_cast<int>(banks.prev_tree_commit->path[step]);
-+                    h0 = h1;
-+                    h1 = h2;
-+                    h2 = __bfloat162float(
-+                        prev_cin[static_cast<std::size_t>(idx) * banks.qkv_stride + conv_ch]);
-+                }
-+            }
-+            s_hist[0][tid] = h0;
-+            s_hist[1][tid] = h1;
-+            s_hist[2][tid] = h2;
-+            float* const cur_cs = pick_bank(banks.conv_state[0], banks.conv_state[1], cur_bank);
-+            if (cur_cs != nullptr && (role == 2 || owns_qk)) {
-+                cur_cs[0u * qkv_dim_sz + conv_ch] = h0;
-+                cur_cs[1u * qkv_dim_sz + conv_ch] = h1;
-+                cur_cs[2u * qkv_dim_sz + conv_ch] = h2;
-+            }
-+        }
++        cur_bank = s_cur_bank;
++        prev_n = s_prev_n;
++    }
++
++    const float* const prev_cs =
++        k_deferred_fold ? pick_bank(banks.conv_state[0], banks.conv_state[1], cur_bank ^ 1)
++                        : conv_state_in;
++    float* const cur_cs =
++        k_deferred_fold ? pick_bank(banks.conv_state[0], banks.conv_state[1], cur_bank) : nullptr;
++    const __nv_bfloat16* const prev_cin =
++        k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], cur_bank ^ 1) : nullptr;
++
++    float h0 = 0.0f, h1 = 0.0f, h2 = 0.0f;
++    if (tid < k_conv_threads_cta) {
++        init_conv_hist_solo<k_deferred_fold>(prev_cs, cur_cs, prev_cin, banks.prev_tree_commit,
++                                             prev_n, banks.qkv_stride, conv_ch, qkv_dim_sz,
++                                             write_ch, h0, h1, h2);
++    }
++
++    if constexpr (k_deferred_fold) {
 +        if (prev_n > 0) {
++            const int prev_bank = cur_bank ^ 1;
 +            const __nv_bfloat16* const prev_qkv =
 +                pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], prev_bank);
 +            const __nv_bfloat16* const prev_a = pick_bank(banks.a[0], banks.a[1], prev_bank);
 +            const __nv_bfloat16* const prev_b = pick_bank(banks.b[0], banks.b[1], prev_bank);
-+            for (int pbase = 0; pbase < prev_n; pbase += k_s4_chunk) {
-+                const int pchunk = min(k_s4_chunk, prev_n - pbase);
++            for (int pbase = 0; pbase < prev_n; pbase += k_c16_chunk) {
++                const int pchunk = min(k_c16_chunk, prev_n - pbase);
 +                if (wid < pchunk) {
 +                    const int idx = static_cast<int>(banks.prev_tree_commit->path[pbase + wid]);
 +                    const std::size_t row_off = static_cast<std::size_t>(idx) * banks.qkv_stride;
@@ -1252,7 +1490,7 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                                            i0);
 +                    const float kinv_p = rsqrtf(warp_reduce_sum(V::dot(kv_p, kv_p)) + eps);
 +                    reinterpret_cast<Vec*>(s_k[wid])[lane] = V::scale(kv_p, kinv_p);
-+                    if (lane < k_s4_cta_rows) {
++                    if (lane < k_c16_cta_rows) {
 +                        s_v[wid][lane] = prev_qkv[row_off + static_cast<std::size_t>(
 +                                                                2 * key_dim + h * k_head_dim +
 +                                                                j_base + lane)];
@@ -1265,43 +1503,33 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                    }
 +                }
 +                __syncthreads();
-+                for (int c = 0; c < pchunk; ++c) {
-+                    const Vec kv = reinterpret_cast<const Vec*>(s_k[c])[lane];
-+                    const float decay = s_decay[c];
-+                    const float beta_t = s_beta[c];
-+                    const float2 vf = __bfloat1622float2(
-+                        *reinterpret_cast<const __nv_bfloat162*>(&s_v[c][wid * k_s4_rows_per_warp]));
-+                    s0 = V::scale(s0, decay);
-+                    s1 = V::scale(s1, decay);
-+                    const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
-+                    const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
-+                    s0 = V::fma(kv, (vf.x - kv_mem0) * beta_t, s0);
-+                    s1 = V::fma(kv, (vf.y - kv_mem1) * beta_t, s1);
++                if (wid < k_c16_rec_warps) {
++                    for (int c = 0; c < pchunk; ++c) {
++                        gdn_update_2rows<V>(s0, s1, reinterpret_cast<const Vec*>(s_k[c])[lane],
++                                            s_decay[c], s_beta[c],
++                                            __bfloat162float(s_v[c][wid * 2 + owned_r]), lane);
++                    }
 +                }
 +                __syncthreads();
 +            }
-+            if (rec_state_io != nullptr) {
++            if (wid < k_c16_rec_warps && rec_state_io != nullptr) {
 +                V::template store_state<float, k_evict_state>(rec_state_io + off0, s0);
-+                V::template store_state<float, k_evict_state>(rec_state_io + off1, s1);
++                V::template store_state<float, k_evict_state>(rec_state_io + off0 + k_head_dim, s1);
 +            }
 +        }
 +    }
 +
-+    for (int base = 0; base < tokens; base += k_s4_chunk) {
-+        const int chunk = min(k_s4_chunk, tokens - base);
-+        if (tid < k_conv_threads) {
-+            const float4 cw = detail::load_conv_w4(conv_w, conv_ch);
-+            float h0 = s_hist[0][tid];
-+            float h1 = s_hist[1][tid];
-+            float h2 = s_hist[2][tid];
-+            __nv_bfloat16* const cin_dst =
-+                k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], s_cur_bank)
-+                                : conv_in_stash;
-+            __nv_bfloat16* const qkv_dst =
-+                k_deferred_fold ? pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], s_cur_bank)
-+                                : qkv_conv_stash;
-+            const bool write_cin = (cin_dst != nullptr) && (role == 2 || owns_qk);
-+            const bool write_qkv = (qkv_dst != nullptr) && (role == 2 || owns_qk);
++    __nv_bfloat16* const cin_dst =
++        k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], cur_bank) : conv_in_stash;
++    __nv_bfloat16* const qkv_dst =
++        k_deferred_fold ? pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], cur_bank)
++                        : qkv_conv_stash;
++    const bool write_cin = (cin_dst != nullptr) && write_ch;
++    const bool write_qkv = (qkv_dst != nullptr) && write_ch;
++
++    for (int base = 0; base < tokens; base += k_c16_chunk) {
++        const int chunk = min(k_c16_chunk, tokens - base);
++        if (tid < k_conv_threads_cta) {
 +            for (int c = 0; c < chunk; ++c) {
 +                const std::size_t t_sz = static_cast<std::size_t>(base + c);
 +                const __nv_bfloat16 x_raw = qkv_raw[t_sz * qkv_stride + conv_ch];
@@ -1321,13 +1549,8 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                    s_v[c][ch_d] = y_bf16;
 +                }
 +            }
-+            if (base + k_s4_chunk < tokens) {
-+                s_hist[0][tid] = h0;
-+                s_hist[1][tid] = h1;
-+                s_hist[2][tid] = h2;
-+            }
-+        } else if (tid >= 384 && tid < 384 + chunk) {
-+            const int c = tid - 384;
++        } else if (tid < k_conv_threads_cta + chunk) {
++            const int c = tid - k_conv_threads_cta;
 +            const std::size_t gh = static_cast<std::size_t>(base + c) * gate_stride + h;
 +            const __nv_bfloat16 a_raw = a[gh];
 +            const __nv_bfloat16 b_raw = b[gh];
@@ -1335,8 +1558,8 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                if (blockIdx.y == 0) {
 +                    const std::size_t st_gh =
 +                        static_cast<std::size_t>(base + c) * static_cast<std::size_t>(v_heads) + h;
-+                    __nv_bfloat16* const a_dst = pick_bank(banks.a[0], banks.a[1], s_cur_bank);
-+                    __nv_bfloat16* const b_dst = pick_bank(banks.b[0], banks.b[1], s_cur_bank);
++                    __nv_bfloat16* const a_dst = pick_bank(banks.a[0], banks.a[1], cur_bank);
++                    __nv_bfloat16* const b_dst = pick_bank(banks.b[0], banks.b[1], cur_bank);
 +                    if (a_dst != nullptr) a_dst[st_gh] = a_raw;
 +                    if (b_dst != nullptr) b_dst[st_gh] = b_raw;
 +                }
@@ -1357,29 +1580,17 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +        }
 +        __syncthreads();
 +
-+        for (int c = 0; c < chunk; ++c) {
-+            const int t = base + c;
-+            const Vec qv = reinterpret_cast<const Vec*>(s_q[c])[lane];
-+            const Vec kv = reinterpret_cast<const Vec*>(s_k[c])[lane];
-+            const float decay = s_decay[c];
-+            const float beta_t = s_beta[c];
-+            const float2 vf = __bfloat1622float2(
-+                *reinterpret_cast<const __nv_bfloat162*>(&s_v[c][wid * k_s4_rows_per_warp]));
-+            s0 = V::scale(s0, decay);
-+            s1 = V::scale(s1, decay);
-+            const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
-+            const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
-+            s0 = V::fma(kv, (vf.x - kv_mem0) * beta_t, s0);
-+            s1 = V::fma(kv, (vf.y - kv_mem1) * beta_t, s1);
-+            const float o0 = warp_reduce_sum(V::dot(s0, qv));
-+            const float o1 = warp_reduce_sum(V::dot(s1, qv));
-+            if (lane == 0) {
-+                const int row = t * v_heads + h;
++        if (wid < k_c16_rec_warps) {
++            for (int c = 0; c < chunk; ++c) {
++                const int row = (base + c) * v_heads + h;
 +                const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+                detail::store_out_pair<__nv_bfloat16>(out + row_base + j0, o0, o1);
++                gdn_step_2rows_out<V>(s0, s1, reinterpret_cast<const Vec*>(s_q[c])[lane],
++                                      reinterpret_cast<const Vec*>(s_k[c])[lane], s_decay[c],
++                                      s_beta[c], __bfloat162float(s_v[c][wid * 2 + owned_r]), lane,
++                                      out + row_base + j0);
 +            }
 +        }
-+        if (base + k_s4_chunk < tokens) __syncthreads();
++        if (base + k_c16_chunk < tokens) __syncthreads();
 +    }
 +
 +    __syncthreads();
@@ -1392,28 +1603,23 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +
 +    if (s_is_last) {
 +        if (tid == 0) head_counters[h] = 0;
-+        for (int t = wid; t < tokens; t += k_s4_warps) {
-+            const int row = t * v_heads + h;
-+            const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+            const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
-+                                      static_cast<std::size_t>(h) * k_head_dim;
-+            detail::rms_norm_gated_128_warp<__nv_bfloat16, float, k_emit_q8, true>(
-+                out + row_base, z + z_off, norm_w, row, eps, out + row_base, q8_qs, q8_ds, lane);
++        if (wid < k_c16_rec_warps) {
++            for (int t = wid; t < tokens; t += k_c16_rec_warps) {
++                const int row = t * v_heads + h;
++                const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
++                const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
++                                          static_cast<std::size_t>(h) * k_head_dim;
++                detail::rms_norm_gated_128_warp<__nv_bfloat16, float, k_emit_q8, true>(
++                    out + row_base, z + z_off, norm_w, row, eps, out + row_base, q8_qs, q8_ds,
++                    lane);
++            }
 +        }
 +    }
 +    pdl_trigger();
 +}
 +
-+template <int k_t_cols>
-+__device__ __forceinline__ float fetch_tree_anc_bf16(const __nv_bfloat16* __restrict__ sm_x,
-+                                                     int tx, int idx, float s0, float s1,
-+                                                     float s2) {
-+    if (idx >= 0) return __bfloat162float(sm_x[idx * k_t_cols + tx]);
-+    return idx == -3 ? s0 : (idx == -2 ? s1 : s2);
-+}
-+
 +template <bool k_tiled_heads, bool k_emit_q8, bool k_evict_state, bool k_deferred_fold = false>
-+__global__ void __launch_bounds__(k_s4_threads, 1)
++__global__ void __launch_bounds__(k_c16_threads, 3)
 +conv1d_recurrent_deferred_norm_gated_128_tree_kernel(
 +    const __nv_bfloat16* __restrict__ qkv_raw, int qkv_stride, const float* __restrict__ conv_w,
 +    const float* __restrict__ conv_state_in, __nv_bfloat16* __restrict__ qkv_conv_stash,
@@ -1429,20 +1635,19 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    using Vec = typename V::Vec;
 +    constexpr int k_head_dim = 128;
 +    constexpr int k_elems = V::k_elems;
-+    constexpr int k_conv_threads = 2 * k_head_dim + k_s4_cta_rows;
++    constexpr int k_conv_threads_cta = 2 * k_head_dim + k_c16_cta_rows;
 +    const float inv_sqrt_d = rsqrtf(static_cast<float>(k_head_dim));
 +
 +    __shared__ int s_is_last;
 +    __shared__ int s_cur_bank;
 +    __shared__ int s_prev_n;
-+    __shared__ int8_t sm_anc[k_max_tree_nodes][3];
 +    __shared__ __align__(16) float s_q[k_max_tree_nodes][k_head_dim];
 +    __shared__ __align__(16) float s_k[k_max_tree_nodes][k_head_dim];
-+    __shared__ __align__(16) __nv_bfloat16 s_v[k_max_tree_nodes][k_s4_cta_rows];
++    __shared__ __align__(16) __nv_bfloat16 s_v[k_max_tree_nodes][k_c16_cta_rows];
 +    __shared__ float s_decay[k_max_tree_nodes];
 +    __shared__ float s_beta[k_max_tree_nodes];
 +    extern __shared__ __align__(16) float4 sm_dyn[];
-+    auto* const sm_x = reinterpret_cast<__nv_bfloat16*>(sm_dyn);
++    auto* const sm_x = reinterpret_cast<float*>(sm_dyn);
 +
 +    const int h = static_cast<int>(blockIdx.x);
 +    const int hk = detail::key_head_of<k_tiled_heads>(h, k_heads, v_per_k);
@@ -1451,8 +1656,9 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    const int tid = static_cast<int>(threadIdx.x);
 +    const int wid = tid >> 5;
 +    const int lane = tid & 31;
-+    const int j_base = static_cast<int>(blockIdx.y) * k_s4_cta_rows;
-+    const int j0 = j_base + wid * k_s4_rows_per_warp;
++    const int owned_r = (lane >> 4) & 1;
++    const int j_base = static_cast<int>(blockIdx.y) * k_c16_cta_rows;
++    const int j0 = j_base + wid * k_c16_rows_per_warp;
 +    const int i0 = lane * k_elems;
 +    const int key_dim = k_heads * k_head_dim;
 +    const int qkv_dim = 2 * key_dim + v_heads * k_head_dim;
@@ -1463,26 +1669,51 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    const std::size_t off0 = static_cast<std::size_t>(h) * state_head_stride +
 +                             static_cast<std::size_t>(j0) * k_head_dim +
 +                             static_cast<std::size_t>(i0);
-+    const std::size_t off1 = off0 + static_cast<std::size_t>(k_head_dim);
-+    Vec s0 = rec_state_io ? V::template load_state<float, k_evict_state>(rec_state_io + off0)
-+                          : V::zero();
-+    Vec s1 = rec_state_io ? V::template load_state<float, k_evict_state>(rec_state_io + off1)
-+                          : V::zero();
++    Vec s0 = V::zero();
++    Vec s1 = V::zero();
++    if (wid < k_c16_rec_warps && rec_state_io != nullptr) {
++        s0 = load_state_f32x4_256b<k_evict_state>(rec_state_io + off0);
++        s1 = load_state_f32x4_256b<k_evict_state>(rec_state_io + off0 + k_head_dim);
++    }
++
++    const int role = tid >> 7;
++    const int ch_d = tid & 127;
++    int conv_ch = 0;
++    bool write_ch = false;
++    if (role == 0) {
++        conv_ch = hk * k_head_dim + ch_d;
++        write_ch = owns_qk;
++    } else if (role == 1) {
++        conv_ch = key_dim + hk * k_head_dim + ch_d;
++        write_ch = owns_qk;
++    } else if (tid < k_conv_threads_cta) {
++        conv_ch = 2 * key_dim + h * k_head_dim + j_base + ch_d;
++        write_ch = true;
++    }
++    float4 cw{};
++    if (tid < k_conv_threads_cta) {
++        cw = detail::load_conv_w4(conv_w, conv_ch);
++    }
 +
 +    const float neg_a = a_is_neg_exp ? a_log[h] : -expf(a_log[h]);
 +    const float dt_b = dt_bias[h];
 +
 +    pdl_wait();
++    int cur_bank = 0;
++    int prev_n = 0;
 +    if constexpr (k_deferred_fold) {
 +        if (tid == 0) {
-+            s_cur_bank = banks.cur_bank_dev ? (pdl_load_dep_i32(banks.cur_bank_dev) & 1) : 0;
++            s_cur_bank = banks.cur_bank_dev ? (pdl_load_gpu_relaxed_i32(banks.cur_bank_dev) & 1)
++                                            : 0;
 +            s_prev_n =
-+                banks.prev_tree_commit ? pdl_load_dep_i32(&banks.prev_tree_commit->count) : 0;
++                banks.prev_tree_commit ? pdl_load_gpu_relaxed_i32(&banks.prev_tree_commit->count)
++                                       : 0;
 +        }
 +        __syncthreads();
-+        const int prev_bank = s_cur_bank ^ 1;
-+        const int prev_n = s_prev_n;
++        cur_bank = s_cur_bank;
++        prev_n = s_prev_n;
 +        if (prev_n > 0) {
++            const int prev_bank = cur_bank ^ 1;
 +            const __nv_bfloat16* const prev_qkv =
 +                pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], prev_bank);
 +            const __nv_bfloat16* const prev_a = pick_bank(banks.a[0], banks.a[1], prev_bank);
@@ -1497,7 +1728,7 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                                            i0);
 +                    const float kinv_p = rsqrtf(warp_reduce_sum(V::dot(kv_p, kv_p)) + eps);
 +                    reinterpret_cast<Vec*>(s_k[wid])[lane] = V::scale(kv_p, kinv_p);
-+                    if (lane < k_s4_cta_rows) {
++                    if (lane < k_c16_cta_rows) {
 +                        s_v[wid][lane] = prev_qkv[row_off + static_cast<std::size_t>(
 +                                                                2 * key_dim + h * k_head_dim +
 +                                                                j_base + lane)];
@@ -1510,95 +1741,67 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                    }
 +                }
 +                __syncthreads();
-+                for (int c = 0; c < pchunk; ++c) {
-+                    const Vec kv = reinterpret_cast<const Vec*>(s_k[c])[lane];
-+                    const float decay = s_decay[c];
-+                    const float beta_t = s_beta[c];
-+                    const float2 vf = __bfloat1622float2(
-+                        *reinterpret_cast<const __nv_bfloat162*>(&s_v[c][wid * k_s4_rows_per_warp]));
-+                    s0 = V::scale(s0, decay);
-+                    s1 = V::scale(s1, decay);
-+                    const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
-+                    const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
-+                    s0 = V::fma(kv, (vf.x - kv_mem0) * beta_t, s0);
-+                    s1 = V::fma(kv, (vf.y - kv_mem1) * beta_t, s1);
++                if (wid < k_c16_rec_warps) {
++                    for (int c = 0; c < pchunk; ++c) {
++                        gdn_update_2rows<V>(s0, s1, reinterpret_cast<const Vec*>(s_k[c])[lane],
++                                            s_decay[c], s_beta[c],
++                                            __bfloat162float(s_v[c][wid * 2 + owned_r]), lane);
++                    }
 +                }
 +                __syncthreads();
 +            }
-+            if (rec_state_io != nullptr) {
++            if (wid < k_c16_rec_warps && rec_state_io != nullptr) {
 +                V::template store_state<float, k_evict_state>(rec_state_io + off0, s0);
-+                V::template store_state<float, k_evict_state>(rec_state_io + off1, s1);
++                V::template store_state<float, k_evict_state>(rec_state_io + off0 + k_head_dim, s1);
 +            }
 +        }
 +    }
 +
-+    if (tid < tokens * 3) {
-+        sm_anc[tid / 3][tid % 3] = tree_spec->gdn_anc[tid / 3][tid % 3];
-+    }
 +    const auto* ld32 = reinterpret_cast<const int32_t*>(tree_spec->load_slot);
 +    const auto* sv32 = reinterpret_cast<const int32_t*>(tree_spec->save_slot);
 +    const uint64_t load_slots_u64 =
-+        static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_dep_i32(ld32))) |
-+        (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_dep_i32(ld32 + 1))) << 32);
++        static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(ld32))) |
++        (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(ld32 + 1))) << 32);
 +    const uint64_t save_slots_u64 =
-+        static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_dep_i32(sv32))) |
-+        (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_dep_i32(sv32 + 1))) << 32);
-+    __syncthreads();
++        static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(sv32))) |
++        (static_cast<uint64_t>(static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(sv32 + 1))) << 32);
 +
-+    if (tid < k_conv_threads) {
-+        const int role = tid >> 7;
-+        const int ch_d = tid & 127;
-+        const int conv_ch = (role == 0) ? (hk * k_head_dim + ch_d)
-+                                        : ((role == 1) ? (key_dim + hk * k_head_dim + ch_d)
-+                                                       : (2 * key_dim + h * k_head_dim + j_base + ch_d));
++    if (tid < k_conv_threads_cta) {
 +        __nv_bfloat16* const cin_dst =
-+            k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], s_cur_bank)
++            k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], cur_bank)
 +                            : conv_in_stash;
 +        __nv_bfloat16* const qkv_dst =
-+            k_deferred_fold ? pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], s_cur_bank)
++            k_deferred_fold ? pick_bank(banks.qkv_conv[0], banks.qkv_conv[1], cur_bank)
 +                            : qkv_conv_stash;
-+        const bool write_cin = (cin_dst != nullptr) && (role == 2 || owns_qk);
-+        const bool write_qkv = (qkv_dst != nullptr) && (role == 2 || owns_qk);
-+        const float4 cw = detail::load_conv_w4(conv_w, conv_ch);
-+        const float* const src_cs =
-+            k_deferred_fold ? pick_bank(banks.conv_state[0], banks.conv_state[1], s_cur_bank ^ 1)
++        const float* const prev_cs =
++            k_deferred_fold ? pick_bank(banks.conv_state[0], banks.conv_state[1], cur_bank ^ 1)
 +                            : conv_state_in;
-+        float cs0 = src_cs ? src_cs[0u * qkv_dim_sz + conv_ch] : 0.0f;
-+        float cs1 = src_cs ? src_cs[1u * qkv_dim_sz + conv_ch] : 0.0f;
-+        float cs2 = src_cs ? src_cs[2u * qkv_dim_sz + conv_ch] : 0.0f;
-+        if constexpr (k_deferred_fold) {
-+            const int prev_n = s_prev_n;
-+            if (prev_n > 0) {
-+                const __nv_bfloat16* const prev_cin =
-+                    pick_bank(banks.conv_in[0], banks.conv_in[1], s_cur_bank ^ 1);
-+                const int start_step = prev_n > 3 ? (prev_n - 3) : 0;
-+                for (int step = start_step; step < prev_n; ++step) {
-+                    const int idx = static_cast<int>(banks.prev_tree_commit->path[step]);
-+                    cs0 = cs1;
-+                    cs1 = cs2;
-+                    cs2 = __bfloat162float(
-+                        prev_cin[static_cast<std::size_t>(idx) * banks.qkv_stride + conv_ch]);
-+                }
-+            }
-+            float* const cur_cs = pick_bank(banks.conv_state[0], banks.conv_state[1], s_cur_bank);
-+            if (cur_cs != nullptr && (role == 2 || owns_qk)) {
-+                cur_cs[0u * qkv_dim_sz + conv_ch] = cs0;
-+                cur_cs[1u * qkv_dim_sz + conv_ch] = cs1;
-+                cur_cs[2u * qkv_dim_sz + conv_ch] = cs2;
-+            }
-+        }
++        float* const cur_cs =
++            k_deferred_fold ? pick_bank(banks.conv_state[0], banks.conv_state[1], cur_bank)
++                            : nullptr;
++        const __nv_bfloat16* const prev_cin =
++            k_deferred_fold ? pick_bank(banks.conv_in[0], banks.conv_in[1], cur_bank ^ 1) : nullptr;
++        float cs0 = 0.0f, cs1 = 0.0f, cs2 = 0.0f;
++        init_conv_hist_solo<k_deferred_fold>(prev_cs, cur_cs, prev_cin, banks.prev_tree_commit,
++                                             prev_n, banks.qkv_stride, conv_ch, qkv_dim_sz,
++                                             write_ch, cs0, cs1, cs2);
++        sm_x[0 * k_conv_threads_cta + tid] = cs0;
++        sm_x[1 * k_conv_threads_cta + tid] = cs1;
++        sm_x[2 * k_conv_threads_cta + tid] = cs2;
++        const bool write_cin = (cin_dst != nullptr) && write_ch;
++        const bool write_qkv = (qkv_dst != nullptr) && write_ch;
 +        for (int t = 0; t < tokens; ++t) {
 +            const std::size_t t_sz = static_cast<std::size_t>(t);
 +            const __nv_bfloat16 x_raw = qkv_raw[t_sz * qkv_stride + conv_ch];
 +            if (write_cin) cin_dst[t_sz * qkv_dim_sz + conv_ch] = x_raw;
-+            sm_x[t * k_conv_threads + tid] = x_raw;
 +            const float xt = __bfloat162float(x_raw);
-+            const float h0 =
-+                fetch_tree_anc_bf16<k_conv_threads>(sm_x, tid, sm_anc[t][0], cs0, cs1, cs2);
-+            const float h1 =
-+                fetch_tree_anc_bf16<k_conv_threads>(sm_x, tid, sm_anc[t][1], cs0, cs1, cs2);
-+            const float h2 =
-+                fetch_tree_anc_bf16<k_conv_threads>(sm_x, tid, sm_anc[t][2], cs0, cs1, cs2);
++            sm_x[(t + 3) * k_conv_threads_cta + tid] = xt;
++            const int a0 = static_cast<int>(tree_spec->gdn_anc[t][0]) + 3;
++            const int a1 = static_cast<int>(tree_spec->gdn_anc[t][1]) + 3;
++            const int a2 = static_cast<int>(tree_spec->gdn_anc[t][2]) + 3;
++            const float h0 = sm_x[a0 * k_conv_threads_cta + tid];
++            const float h1 = sm_x[a1 * k_conv_threads_cta + tid];
++            const float h2 = sm_x[a2 * k_conv_threads_cta + tid];
 +            const float acc = fmaf(cw.w, xt, fmaf(cw.z, h2, fmaf(cw.y, h1, cw.x * h0)));
 +            const __nv_bfloat16 y_bf16 = __float2bfloat16_rn(silu_f32(acc));
 +            if (write_qkv) qkv_dst[t_sz * qkv_dim_sz + conv_ch] = y_bf16;
@@ -1610,8 +1813,8 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                s_v[t][ch_d] = y_bf16;
 +            }
 +        }
-+    } else if (tid >= 384 && tid < 384 + tokens) {
-+        const int t = tid - 384;
++    } else if (tid < k_conv_threads_cta + tokens) {
++        const int t = tid - k_conv_threads_cta;
 +        const std::size_t gh = static_cast<std::size_t>(t) * gate_stride + h;
 +        const __nv_bfloat16 a_raw = a[gh];
 +        const __nv_bfloat16 b_raw = b[gh];
@@ -1619,8 +1822,8 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +            if (blockIdx.y == 0) {
 +                const std::size_t st_gh =
 +                    static_cast<std::size_t>(t) * static_cast<std::size_t>(v_heads) + h;
-+                __nv_bfloat16* const a_dst = pick_bank(banks.a[0], banks.a[1], s_cur_bank);
-+                __nv_bfloat16* const b_dst = pick_bank(banks.b[0], banks.b[1], s_cur_bank);
++                __nv_bfloat16* const a_dst = pick_bank(banks.a[0], banks.a[1], cur_bank);
++                __nv_bfloat16* const b_dst = pick_bank(banks.b[0], banks.b[1], cur_bank);
 +                if (a_dst != nullptr) a_dst[st_gh] = a_raw;
 +                if (b_dst != nullptr) b_dst[st_gh] = b_raw;
 +            }
@@ -1641,43 +1844,32 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    }
 +    __syncthreads();
 +
-+    constexpr int k_stack_slot_stride = k_s4_warps * 2 * 32;
++    constexpr int k_stack_slot_stride = k_c16_rec_warps * 2 * 32;
 +    const int stack_lane_off = (wid * 2) * 32 + lane;
-+    for (int t = 0; t < tokens; ++t) {
-+        if (t > 0) {
-+            const int ld =
-+                static_cast<int>(static_cast<int8_t>((load_slots_u64 >> (t * 8)) & 0xFFu));
-+            if (ld >= 0) {
-+                const int base_off = ld * k_stack_slot_stride + stack_lane_off;
-+                s0 = sm_dyn[base_off];
-+                s1 = sm_dyn[base_off + 32];
++    if (wid < k_c16_rec_warps) {
++        for (int t = 0; t < tokens; ++t) {
++            if (t > 0) {
++                const int ld =
++                    static_cast<int>(static_cast<int8_t>((load_slots_u64 >> (t * 8)) & 0xFFu));
++                if (ld >= 0) {
++                    const int base_off = ld * k_stack_slot_stride + stack_lane_off;
++                    s0 = sm_dyn[base_off];
++                    s1 = sm_dyn[base_off + 32];
++                }
 +            }
-+        }
-+        const Vec qv = reinterpret_cast<const Vec*>(s_q[t])[lane];
-+        const Vec kv = reinterpret_cast<const Vec*>(s_k[t])[lane];
-+        const float decay = s_decay[t];
-+        const float beta_t = s_beta[t];
-+        const float2 vf = __bfloat1622float2(
-+            *reinterpret_cast<const __nv_bfloat162*>(&s_v[t][wid * k_s4_rows_per_warp]));
-+        s0 = V::scale(s0, decay);
-+        s1 = V::scale(s1, decay);
-+        const float kv_mem0 = warp_reduce_sum(V::dot(s0, kv));
-+        const float kv_mem1 = warp_reduce_sum(V::dot(s1, kv));
-+        s0 = V::fma(kv, (vf.x - kv_mem0) * beta_t, s0);
-+        s1 = V::fma(kv, (vf.y - kv_mem1) * beta_t, s1);
-+        const float o0 = warp_reduce_sum(V::dot(s0, qv));
-+        const float o1 = warp_reduce_sum(V::dot(s1, qv));
-+        if (lane == 0) {
 +            const int row = t * v_heads + h;
 +            const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+            detail::store_out_pair<__nv_bfloat16>(out + row_base + j0, o0, o1);
-+        }
-+        const int sv =
-+            static_cast<int>(static_cast<int8_t>((save_slots_u64 >> (t * 8)) & 0xFFu));
-+        if (sv >= 0) {
-+            const int base_off = sv * k_stack_slot_stride + stack_lane_off;
-+            sm_dyn[base_off] = s0;
-+            sm_dyn[base_off + 32] = s1;
++            gdn_step_2rows_out<V>(s0, s1, reinterpret_cast<const Vec*>(s_q[t])[lane],
++                                  reinterpret_cast<const Vec*>(s_k[t])[lane], s_decay[t],
++                                  s_beta[t], __bfloat162float(s_v[t][wid * 2 + owned_r]), lane,
++                                  out + row_base + j0);
++            const int sv =
++                static_cast<int>(static_cast<int8_t>((save_slots_u64 >> (t * 8)) & 0xFFu));
++            if (sv >= 0) {
++                const int base_off = sv * k_stack_slot_stride + stack_lane_off;
++                sm_dyn[base_off] = s0;
++                sm_dyn[base_off + 32] = s1;
++            }
 +        }
 +    }
 +
@@ -1691,13 +1883,16 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +
 +    if (s_is_last) {
 +        if (tid == 0) head_counters[h] = 0;
-+        for (int t = wid; t < tokens; t += k_s4_warps) {
-+            const int row = t * v_heads + h;
-+            const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
-+            const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
-+                                      static_cast<std::size_t>(h) * k_head_dim;
-+            detail::rms_norm_gated_128_warp<__nv_bfloat16, float, k_emit_q8, true>(
-+                out + row_base, z + z_off, norm_w, row, eps, out + row_base, q8_qs, q8_ds, lane);
++        if (wid < k_c16_rec_warps) {
++            for (int t = wid; t < tokens; t += k_c16_rec_warps) {
++                const int row = t * v_heads + h;
++                const std::size_t row_base = static_cast<std::size_t>(row) * k_head_dim;
++                const std::size_t z_off = static_cast<std::size_t>(t) * z_stride +
++                                          static_cast<std::size_t>(h) * k_head_dim;
++                detail::rms_norm_gated_128_warp<__nv_bfloat16, float, k_emit_q8, true>(
++                    out + row_base, z + z_off, norm_w, row, eps, out + row_base, q8_qs, q8_ds,
++                    lane);
++            }
 +        }
 +    }
 +    pdl_trigger();
@@ -1706,41 +1901,34 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
  template <int k_head_dim, bool k_tiled_heads, bool k_evict_state>
  __global__ void __launch_bounds__(k_threads, 6)
  commit_rec_all_layers_kernel(const CommitLayerDesc* __restrict__ layers, int k_heads, int v_heads,
-@@ -1209,6 +1957,33 @@ bool recurrent_step_deferred_norm_gated_q8(
-                            ((eff_z_stride & 3) == 0) &&
-                            ((reinterpret_cast<std::uintptr_t>(norm_w) & 15u) == 0u);
-     const bool emit_q8 = (q8_qs != nullptr && q8_ds != nullptr);
-+    if (shape.head_dim == 128 && aligned_z && head_counters != nullptr && tokens > 1) {
-+        const int gate_stride = ba_stride > 0 ? ba_stride : shape.v_heads;
-+        const dim3 grid(static_cast<unsigned>(shape.v_heads),
-+                        static_cast<unsigned>(shape.head_dim / k_s4_cta_rows));
-+        const bool use_pdl = pdl_device_enabled();
-+        constexpr std::size_t k_tree_dyn_smem =
-+            static_cast<std::size_t>(k_max_tree_stack) * k_s4_warps * 2 * 32 * sizeof(float4);
-+        for_bools(
-+            [&](auto tiled_c, auto tree_c, auto q8_c, auto evict_c) {
-+                auto fn = recurrent_step_deferred_norm_gated_128_s4_kernel<
-+                    decltype(tiled_c)::value, decltype(tree_c)::value, decltype(q8_c)::value,
-+                    decltype(evict_c)::value>;
-+                const std::size_t dyn_smem = decltype(tree_c)::value ? k_tree_dyn_smem : 0u;
-+                if constexpr (decltype(tree_c)::value) {
-+                    set_dynamic_smem_once(fn, k_tree_dyn_smem, true);
-+                }
-+                CUDA_CHECK(pdl_launch(fn, grid, dim3(k_s4_threads), dyn_smem, stream, use_pdl, q,
-+                                      k, v, q_stride, k_stride, v_stride, a, b, a_log, dt_bias,
-+                                      a_is_neg_exp, gate_stride, state_in, z, eff_z_stride, norm_w,
-+                                      out, q8_qs, reinterpret_cast<float2*>(q8_ds), head_counters,
-+                                      shape.k_heads, shape.v_heads, shape.v_per_k(), tokens,
-+                                      shape.rms_eps, tree_spec));
-+            },
-+            shape.head_map == HeadMap::tiled, tree_spec != nullptr, emit_q8,
-+            !shape.persist_state_l2);
-+        return emit_q8;
-+    }
+@@ -1212,18 +1950,21 @@ bool recurrent_step_deferred_norm_gated_q8(
      if (shape.head_dim == 128 && aligned_z && head_counters != nullptr) {
          const int gate_stride = ba_stride > 0 ? ba_stride : shape.v_heads;
          const dim3 grid(static_cast<unsigned>(shape.v_heads),
-@@ -1249,6 +2024,170 @@ bool recurrent_step_deferred_norm_gated_q8(
+-                        static_cast<unsigned>(shape.head_dim / k_cta_rows));
++                        static_cast<unsigned>(shape.head_dim / k_g16_cta_rows));
+         const bool use_pdl = pdl_device_enabled();
++        constexpr std::size_t k_tree_dyn_smem =
++            static_cast<std::size_t>(k_max_tree_stack) * k_g16_warps * 4 * 32 * sizeof(float4);
+         for_bools(
+             [&](auto tiled_c, auto tree_c, auto q8_c, auto evict_c) {
+-                auto fn = recurrent_step_deferred_norm_gated_128_kernel<
++                auto fn = recurrent_step_deferred_norm_gated_128_g16_kernel<
+                     decltype(tiled_c)::value, decltype(tree_c)::value, decltype(q8_c)::value,
+                     decltype(evict_c)::value>;
++                const std::size_t dyn_smem = decltype(tree_c)::value ? k_tree_dyn_smem : 0u;
+                 if constexpr (decltype(tree_c)::value) {
+-                    set_smem_carveout_once(fn, 100);
++                    set_dynamic_smem_once(fn, k_tree_dyn_smem, true);
+                 }
+-                CUDA_CHECK(pdl_launch(fn, grid, dim3(k_threads), 0, stream, use_pdl, q, k, v,
+-                                      q_stride, k_stride, v_stride, a, b, a_log, dt_bias,
++                CUDA_CHECK(pdl_launch(fn, grid, dim3(k_g16_threads), dyn_smem, stream, use_pdl, q,
++                                      k, v, q_stride, k_stride, v_stride, a, b, a_log, dt_bias,
+                                       a_is_neg_exp, gate_stride, state_in, z, eff_z_stride, norm_w,
+                                       out, q8_qs, reinterpret_cast<float2*>(q8_ds), head_counters,
+                                       shape.k_heads, shape.v_heads, shape.v_per_k(), tokens,
+@@ -1249,6 +1990,169 @@ bool recurrent_step_deferred_norm_gated_q8(
      return false;
  }
  
@@ -1781,16 +1969,16 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +
 +    if (shape.head_dim == 128 && shape.conv_k == 4 && aligned && head_counters != nullptr) {
 +        const DeferredBanks empty_banks{};
++        const dim3 grid(static_cast<unsigned>(shape.v_heads),
++                        static_cast<unsigned>(shape.head_dim / k_c16_cta_rows));
 +        if (tree_spec == nullptr) {
-+            const dim3 grid(static_cast<unsigned>(shape.v_heads),
-+                            static_cast<unsigned>(shape.head_dim / k_s4_cta_rows));
 +            for_bools(
 +                [&](auto tiled_c, auto q8_c, auto evict_c) {
 +                    CUDA_CHECK(pdl_launch(
-+                        conv1d_recurrent_deferred_norm_gated_128_s4_kernel<
++                        conv1d_recurrent_deferred_norm_gated_128_g16_kernel<
 +                            decltype(tiled_c)::value, decltype(q8_c)::value,
 +                            decltype(evict_c)::value, false>,
-+                        grid, dim3(k_s4_threads), 0, stream, use_pdl, qkv_raw, qkv_stride, conv_w,
++                        grid, dim3(k_c16_threads), 0, stream, use_pdl, qkv_raw, qkv_stride, conv_w,
 +                        conv_state_in, qkv_conv_stash, conv_in_stash, a, b, a_log, dt_bias,
 +                        a_is_neg_exp, gate_stride, const_cast<float*>(rec_state_in), z,
 +                        eff_z_stride, norm_w, out, q8_qs, reinterpret_cast<float2*>(q8_ds),
@@ -1802,9 +1990,8 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +        }
 +        if (tokens <= k_max_tree_nodes) {
 +            constexpr std::size_t k_tree_dyn_smem =
-+                static_cast<std::size_t>(k_max_tree_stack) * k_s4_warps * 2 * 32 * sizeof(float4);
-+            const dim3 grid(static_cast<unsigned>(shape.v_heads),
-+                            static_cast<unsigned>(shape.head_dim / k_s4_cta_rows));
++                static_cast<std::size_t>(k_max_tree_stack) * k_c16_rec_warps * 2 * 32 *
++                sizeof(float4);
 +            for_bools(
 +                [&](auto tiled_c, auto q8_c, auto evict_c) {
 +                    auto fn = conv1d_recurrent_deferred_norm_gated_128_tree_kernel<
@@ -1812,7 +1999,7 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +                        false>;
 +                    set_dynamic_smem_once(fn, k_tree_dyn_smem, true);
 +                    CUDA_CHECK(pdl_launch(
-+                        fn, grid, dim3(k_s4_threads), k_tree_dyn_smem, stream, use_pdl, qkv_raw,
++                        fn, grid, dim3(k_c16_threads), k_tree_dyn_smem, stream, use_pdl, qkv_raw,
 +                        qkv_stride, conv_w, conv_state_in, qkv_conv_stash, conv_in_stash, a, b,
 +                        a_log, dt_bias, a_is_neg_exp, gate_stride, const_cast<float*>(rec_state_in),
 +                        z, eff_z_stride, norm_w, out, q8_qs, reinterpret_cast<float2*>(q8_ds),
@@ -1867,16 +2054,16 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    const int gate_stride = ba_stride > 0 ? ba_stride : shape.v_heads;
 +    const bool use_pdl = pdl_device_enabled();
 +    const dim3 grid(static_cast<unsigned>(shape.v_heads),
-+                    static_cast<unsigned>(shape.head_dim / k_s4_cta_rows));
++                    static_cast<unsigned>(shape.head_dim / k_c16_cta_rows));
 +
 +    if (tree_spec == nullptr) {
 +        for_bools(
 +            [&](auto tiled_c, auto q8_c, auto evict_c) {
 +                CUDA_CHECK(pdl_launch(
-+                    conv1d_recurrent_deferred_norm_gated_128_s4_kernel<
++                    conv1d_recurrent_deferred_norm_gated_128_g16_kernel<
 +                        decltype(tiled_c)::value, decltype(q8_c)::value, decltype(evict_c)::value,
 +                        true>,
-+                    grid, dim3(k_s4_threads), 0, stream, use_pdl, qkv_raw, qkv_stride, conv_w,
++                    grid, dim3(k_c16_threads), 0, stream, use_pdl, qkv_raw, qkv_stride, conv_w,
 +                    static_cast<const float*>(nullptr), static_cast<__nv_bfloat16*>(nullptr),
 +                    static_cast<__nv_bfloat16*>(nullptr), a, b, a_log, dt_bias, a_is_neg_exp,
 +                    gate_stride, rec_state, z, eff_z_stride, norm_w, out, q8_qs,
@@ -1890,19 +2077,19 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
 +    SEPPIA_CHECK(tokens <= k_max_tree_nodes,
 +                 "gdn::conv1d_recurrent_deferred_norm_gated_q8(banks): tree tokens > max");
 +    constexpr std::size_t k_tree_dyn_smem =
-+        static_cast<std::size_t>(k_max_tree_stack) * k_s4_warps * 2 * 32 * sizeof(float4);
++        static_cast<std::size_t>(k_max_tree_stack) * k_c16_rec_warps * 2 * 32 * sizeof(float4);
 +    for_bools(
 +        [&](auto tiled_c, auto q8_c, auto evict_c) {
 +            auto fn = conv1d_recurrent_deferred_norm_gated_128_tree_kernel<
 +                decltype(tiled_c)::value, decltype(q8_c)::value, decltype(evict_c)::value, true>;
 +            set_dynamic_smem_once(fn, k_tree_dyn_smem, true);
 +            CUDA_CHECK(pdl_launch(
-+                fn, grid, dim3(k_s4_threads), k_tree_dyn_smem, stream, use_pdl, qkv_raw, qkv_stride,
-+                conv_w, static_cast<const float*>(nullptr), static_cast<__nv_bfloat16*>(nullptr),
-+                static_cast<__nv_bfloat16*>(nullptr), a, b, a_log, dt_bias, a_is_neg_exp,
-+                gate_stride, rec_state, z, eff_z_stride, norm_w, out, q8_qs,
-+                reinterpret_cast<float2*>(q8_ds), head_counters, shape.k_heads, shape.v_heads,
-+                shape.v_per_k(), tokens, shape.rms_eps, tree_spec, banks));
++                fn, grid, dim3(k_c16_threads), k_tree_dyn_smem, stream, use_pdl, qkv_raw,
++                qkv_stride, conv_w, static_cast<const float*>(nullptr),
++                static_cast<__nv_bfloat16*>(nullptr), static_cast<__nv_bfloat16*>(nullptr), a, b,
++                a_log, dt_bias, a_is_neg_exp, gate_stride, rec_state, z, eff_z_stride, norm_w, out,
++                q8_qs, reinterpret_cast<float2*>(q8_ds), head_counters, shape.k_heads,
++                shape.v_heads, shape.v_per_k(), tokens, shape.rms_eps, tree_spec, banks));
 +        },
 +        shape.head_map == HeadMap::tiled, emit_q8, !shape.persist_state_l2);
 +    return emit_q8;
@@ -1911,11 +2098,71 @@ index aa29c675c40bf91e96f87e30869403015c4298ca..8dff2e0fc86aef16cdd362704d900719
  void commit_rec_all_layers(const Shape& shape, const CommitLayerDesc* layers_dev, int num_layers,
                             const TreeCommit* commit_dev, int linear_count, cudaStream_t stream,
                             const int32_t* linear_count_dev) {
+diff --git a/src/kernels/moe/s8tc_device.cuh b/src/kernels/moe/s8tc_device.cuh
+index 921ea94b8488ebe035bb6b0368b81907002df3c8..9e4948398cbfd66958b8b2e2ebea034a8a5a240d 100644
+--- a/src/kernels/moe/s8tc_device.cuh
++++ b/src/kernels/moe/s8tc_device.cuh
+@@ -99,7 +99,7 @@ __device__ __forceinline__ void quantize_block32_q8(const uint16_t* __restrict__
+ 
+ __device__ __forceinline__ void build_s8tc_worklist_warp0(
+     const int32_t* __restrict__ idx, int nslots, int top_k, int* s_uexp, uint64_t* s_umask,
+-    int* s_nuniq, S8tcWorklist* wl_global, int* s_sorted_slot) {
++    int* s_nuniq, S8tcWorklist* wl_global, int* s_sorted_slot, int* s_nvalid = nullptr) {
+     const int lane = static_cast<int>(threadIdx.x) & 31;
+     compact_unique_any_experts_warp0(idx, nullptr, nslots, s_uexp, s_umask, nullptr, s_nuniq);
+     __syncwarp();
+@@ -119,6 +119,7 @@ __device__ __forceinline__ void build_s8tc_worklist_warp0(
+         }
+     }
+     const int total_lo = __shfl_sync(0xFFFFFFFFu, scan_lo, 31);
++    const int total_hi = (uc > 32) ? __shfl_sync(0xFFFFFFFFu, scan_hi, 31) : 0;
+     const int start_lo = scan_lo - cnt_lo;
+     const int start_hi = total_lo + scan_hi - cnt_hi;
+ 
+@@ -144,7 +145,10 @@ __device__ __forceinline__ void build_s8tc_worklist_warp0(
+     };
+     scatter_u(lane, start_lo, cnt_lo);
+     if (uc > 32) scatter_u(lane + 32, start_hi, cnt_hi);
+-    if (lane == 0 && wl_global != nullptr) wl_global->n_active = uc;
++    if (lane == 0) {
++        if (wl_global != nullptr) wl_global->n_active = uc;
++        if (s_nvalid != nullptr) *s_nvalid = total_lo + total_hi;
++    }
+ }
+ 
+ template <ExpertFormat k_fmt, bool k_m1, l2::Evict E, class LoadBFn, class LoadDsFn>
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index 9ebc334ffaf9156b644399505c00f69c9416cb5f..ed9da755a015fdf12877f698dd0bfa0bd29350bc 100644
+index 9ebc334ffaf9156b644399505c00f69c9416cb5f..21dfd428bb46924bfd4a56c2fb860a827f822b57 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
-@@ -78,18 +78,18 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
+@@ -36,12 +36,12 @@ s8tc_prep_down_kernel(const uint16_t* __restrict__ act_bf16, const int32_t* __re
+     __shared__ uint64_t s_umask[k_s8tc_max_slots];
+     __shared__ int s_sorted_slot[k_s8tc_max_slots];
+     __shared__ int s_nuniq;
++    __shared__ int s_nvalid;
+ 
+     const int tid = static_cast<int>(threadIdx.x);
+     const int bid = static_cast<int>(blockIdx.x);
+     const int nslots = m * top_k;
+     const int n_blks = inter >> 5;
+-    const int total_blks = nslots * n_blks;
+     const int blk = (bid * 256 + tid) >> 2;
+     const int t = tid & 3;
+     const uint32_t gmask = 0xFu << ((tid & 31) & ~3);
+@@ -49,10 +49,11 @@ s8tc_prep_down_kernel(const uint16_t* __restrict__ act_bf16, const int32_t* __re
+     pdl_wait();
+     if ((tid >> 5) == 0) {
+         build_s8tc_worklist_warp0(idx, nslots, top_k, s_uexp, s_umask, &s_nuniq,
+-                                  bid == 0 ? wl : nullptr, s_sorted_slot);
++                                  bid == 0 ? wl : nullptr, s_sorted_slot, &s_nvalid);
+     }
+     __syncthreads();
+ 
++    const int total_blks = s_nvalid * n_blks;
+     if (blk < total_blks) {
+         const int pos = blk / n_blks;
+         const int b = blk - pos * n_blks;
+@@ -78,18 +79,18 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
      const int tile64 = static_cast<int>(blockIdx.x);
      const int u = static_cast<int>(blockIdx.y);
      pdl_wait();
@@ -1938,7 +2185,7 @@ index 9ebc334ffaf9156b644399505c00f69c9416cb5f..ed9da755a015fdf12877f698dd0bfa0b
  
      const int tid = static_cast<int>(threadIdx.x);
      const int wid = tid >> 5;
-@@ -110,9 +110,9 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
+@@ -110,9 +111,9 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
      for (int chunk = 0; chunk < cnt; chunk += 8) {
          const int m_chunk = min(8, cnt - chunk);
          if (tid < m_chunk) {
@@ -1950,39 +2197,119 @@ index 9ebc334ffaf9156b644399505c00f69c9416cb5f..ed9da755a015fdf12877f698dd0bfa0b
          }
          __syncthreads();
  
-@@ -126,13 +126,15 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
+@@ -126,13 +127,13 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
              auto load_b = [&](int blk, uint32_t& b0, uint32_t& b1) {
                  if (off_g >= 0) {
                      const int idx_q = off_g + blk * 8;
 -                    b0 = __ldg(inter_qs + idx_q);
 -                    b1 = __ldg(inter_qs + idx_q + 4);
-+                    b0 = pdl_load_gpu_relaxed_u32(inter_qs + idx_q);
-+                    b1 = pdl_load_gpu_relaxed_u32(inter_qs + idx_q + 4);
++                    b0 = inter_qs[idx_q];
++                    b1 = inter_qs[idx_q + 4];
                  }
              };
              auto load_ds = [&](int blk, float2& xd0, float2& xd1) {
 -                xd0 = (off_0 >= 0) ? __ldg(inter_ds + off_0 + blk) : make_float2(0.0f, 0.0f);
 -                xd1 = (off_1 >= 0) ? __ldg(inter_ds + off_1 + blk) : make_float2(0.0f, 0.0f);
-+                xd0 = (off_0 >= 0) ? pdl_load_gpu_relaxed_f32x2(inter_ds + off_0 + blk)
-+                                   : make_float2(0.0f, 0.0f);
-+                xd1 = (off_1 >= 0) ? pdl_load_gpu_relaxed_f32x2(inter_ds + off_1 + blk)
-+                                   : make_float2(0.0f, 0.0f);
++                xd0 = (off_0 >= 0) ? inter_ds[off_0 + blk] : make_float2(0.0f, 0.0f);
++                xd1 = (off_1 >= 0) ? inter_ds[off_1 + blk] : make_float2(0.0f, 0.0f);
              };
  
              float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-@@ -184,8 +186,8 @@ s8tc_down_reduce_kernel(const float* __restrict__ part_f32, int m, int hidden, i
+@@ -165,10 +166,10 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
+ 
+ template <bool Tree>
+ __global__ void __launch_bounds__(128)
+-s8tc_down_reduce_kernel(const float* __restrict__ part_f32, int m, int hidden, int top_k,
+-                        const float* __restrict__ conv_w, float* __restrict__ conv_state,
+-                        float* __restrict__ out, float* __restrict__ conv_hist,
+-                        const uint8_t* __restrict__ tree_mask) {
++s8tc_down_reduce_kernel(const float* __restrict__ part_f32, const int32_t* __restrict__ idx, int m,
++                        int hidden, int top_k, const float* __restrict__ conv_w,
++                        float* __restrict__ conv_state, float* __restrict__ out,
++                        float* __restrict__ conv_hist, const uint8_t* __restrict__ tree_mask) {
+     __shared__ float sbuf[k_max_m][16];
+ 
+     const int tid = static_cast<int>(threadIdx.x);
+@@ -183,9 +184,11 @@ s8tc_down_reduce_kernel(const float* __restrict__ part_f32, int m, int hidden, i
+         const int slot_base = mi * top_k;
  #pragma unroll 1
          for (int k = 0; k < top_k; ++k) {
++            if (idx != nullptr && pdl_load_gpu_relaxed_i32(idx + slot_base + k) < 0) continue;
              acc = __fadd_rn(
 -                acc, pdl_ldg_dep_f32(part_f32 + static_cast<std::size_t>(slot_base + k) * hidden +
 -                                     ch));
-+                acc, pdl_load_gpu_relaxed_f32(part_f32 + static_cast<std::size_t>(slot_base + k) * hidden +
++                acc, pdl_load_gpu_relaxed_f32(part_f32 +
++                                              static_cast<std::size_t>(slot_base + k) * hidden +
 +                                              ch));
          }
          const float rounded = round_bf16(acc);
          if (conv_w == nullptr) {
+@@ -256,6 +259,8 @@ moe_down_s8tc_m1_kernel(const uint16_t* __restrict__ act_bf16, const int32_t* __
+     float out_r1 = 0.0f;
+ #pragma unroll 1
+     for (int u = u_start; u < top_k; u += u_step) {
++        const int exp_id = uexp[u];
++        if (exp_id < 0) continue;
+         const uint16_t* a_row = act_bf16 + static_cast<std::size_t>(u) * inter;
+         for (int b = gid; b < n_blks; b += 8) {
+             quantize_block32_q8(a_row + b * 32, gth, gmask,
+@@ -273,7 +278,7 @@ moe_down_s8tc_m1_kernel(const uint16_t* __restrict__ act_bf16, const int32_t* __
+         auto load_ds = [&](int blk, float2& xd0, float2&) { xd0 = w_ds[blk]; };
+ 
+         const uint8_t* w_e =
+-            w + (static_cast<std::size_t>(uexp[u]) * exp_strips + tile) * strip_bytes;
++            w + (static_cast<std::size_t>(exp_id) * exp_strips + tile) * strip_bytes;
+         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+         s8tc_mma_strip<k_fmt, true, E>(w_e, 0, 1, n_sb, lane, gid, load_b, load_ds, acc);
+         if (gth == 0) {
+@@ -309,17 +314,17 @@ void launch_down_s8tc_slots_fmt(const S8tcScratch& s, int m, const float* wts, c
+     });
+ }
+ 
+-void launch_down_reduce(const float* part_f32, int m, const float* conv_w, float* conv_state,
+-                        float* out_f32, float* conv_hist_f32, const uint8_t* active_tree_mask,
+-                        const LaunchPolicy& policy, bool use_tree, const Shape& shape,
+-                        cudaStream_t stream) {
++void launch_down_reduce(const float* part_f32, const int32_t* idx, int m, const float* conv_w,
++                        float* conv_state, float* out_f32, float* conv_hist_f32,
++                        const uint8_t* active_tree_mask, const LaunchPolicy& policy, bool use_tree,
++                        const Shape& shape, cudaStream_t stream) {
+     const int n_tiles = down_tiles(shape.hidden);
+     dispatch_bool(use_tree, [&](auto tree_c) {
+         constexpr bool k_tr = std::decay_t<decltype(tree_c)>::value;
+-        CUDA_CHECK(pdl_launch(s8tc_down_reduce_kernel<k_tr>, dim3(static_cast<unsigned>(n_tiles)),
+-                              dim3(128), 0, stream, policy.pdl, part_f32, m, shape.hidden,
+-                              shape.top_k, conv_w, conv_state, out_f32, conv_hist_f32,
+-                              active_tree_mask));
++        CUDA_CHECK(pdl_launch(s8tc_down_reduce_kernel<k_tr>,
++                              dim3(static_cast<unsigned>(n_tiles)), dim3(128), 0, stream,
++                              policy.pdl, part_f32, idx, m, shape.hidden, shape.top_k, conv_w,
++                              conv_state, out_f32, conv_hist_f32, active_tree_mask));
+     });
+ }
+ 
+@@ -363,8 +368,8 @@ void launch_down_s8tc_fmt(const uint16_t* act_bf16, int m, const int32_t* idx, c
+                           act_bf16, idx, m, shape.inter, shape.top_k, s.inter_qs, s.inter_ds,
+                           s.wl));
+     launch_down_s8tc_slots_fmt<k_fmt>(s, m, wts, w, policy, shape, stream);
+-    launch_down_reduce(s.part_f32, m, conv_w, conv_state, out_f32, conv_hist_f32, active_tree_mask,
+-                       policy, use_tree, shape, stream);
++    launch_down_reduce(s.part_f32, idx, m, conv_w, conv_state, out_f32, conv_hist_f32,
++                       active_tree_mask, policy, use_tree, shape, stream);
+ }
+ 
+ }  // namespace
+@@ -423,7 +428,7 @@ void up_down_s8tc(const uint16_t* x_bf16, int m, const int32_t* idx, const float
+     const float* part_f32 = up_down_s8tc_slots(x_bf16, m, idx, wts, expert, ws, policy, stream,
+                                                shape, delta_gu, x_q8_qs, x_q8_ds);
+     const bool use_tree = tree_mask != nullptr && m > 1;
+-    launch_down_reduce(part_f32, m, conv_w, conv_state, out_f32, conv_hist_f32,
++    launch_down_reduce(part_f32, idx, m, conv_w, conv_state, out_f32, conv_hist_f32,
+                        use_tree ? tree_mask : nullptr, policy, use_tree, shape, stream);
+ }
+ 
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index b5beef1abc5a1689f652f44ee91e7f12d8263ef3..9dfe0fc07b407c584199bfbbc9c9df06ba149b53 100644
+index b5beef1abc5a1689f652f44ee91e7f12d8263ef3..1e4ba80d7238383327faa664c80f95cca79db691 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -13,17 +13,6 @@ namespace {
@@ -2251,14 +2578,14 @@ index b5beef1abc5a1689f652f44ee91e7f12d8263ef3..9dfe0fc07b407c584199bfbbc9c9df06
 +            auto load_b = [&](int xb, uint32_t& b0, uint32_t& b1) {
 +                if (off_g >= 0) {
 +                    const int idx_q = off_g + xb * 8;
-+                    b0 = pdl_load_gpu_relaxed_u32(x_qs + idx_q);
-+                    b1 = pdl_load_gpu_relaxed_u32(x_qs + idx_q + 4);
++                    b0 = x_qs[idx_q];
++                    b1 = x_qs[idx_q + 4];
 +                }
 +            };
 +            auto load_ds = [&](int xb, float2& xd0, float2& xd1) {
-+                xd0 = (off_0 >= 0) ? pdl_load_gpu_relaxed_f32x2(x_ds + off_0 + xb)
++                xd0 = (off_0 >= 0) ? x_ds[off_0 + xb]
 +                                   : make_float2(0.0f, 0.0f);
-+                xd1 = (off_1 >= 0) ? pdl_load_gpu_relaxed_f32x2(x_ds + off_1 + xb)
++                xd1 = (off_1 >= 0) ? x_ds[off_1 + xb]
 +                                   : make_float2(0.0f, 0.0f);
 +            };
 +
@@ -3472,7 +3799,7 @@ index cddf990413b50d21ffb98eea37ac1151a9d2f337..1874569885d192a09a88381d48894b06
              suffix_.load_corpus(*settings.suffix_corpus_path);
          }
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6e5b5fe42 100644
+index 166964bf2f00e490eef0689b22e64531340e2a68..56d7eddc6e794cf26660654807bf87ab68c92657 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -5,6 +5,7 @@
@@ -3554,20 +3881,15 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          weights_->ple_table.gather_rows_raw(row_ids, host_dst);
      }
      if (state_->ple_dev_in_use[idx]) {
-@@ -991,11 +994,17 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
-     }
+@@ -992,10 +995,12 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
  
      if (!c.is_measuring() && !fused_conv_done) {
-+        const bool can_fused_banks =
-+            use_deferred && shape.head_dim == 128 && shape.conv_k == 4 &&
-+            state_->gdn_norm_counters != nullptr &&
-+            (deferred->tree_spec == nullptr || tokens <= kernels::k_max_tree_nodes);
          if (use_deferred) {
 -            kernels::gdn::conv1d_silu_deferred(
 -                qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
 -                deferred->gdn_conv_in[gdn_idx], tokens, qkv_dim, shape.conv_k, deferred->tree_spec,
 -                c.stream);
-+            if (!can_fused_banks) {
++            if (is_prefill || !deferred->use_banks) {
 +                kernels::gdn::conv1d_silu_deferred(
 +                    qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
 +                    deferred->gdn_conv_in[gdn_idx], tokens, qkv_dim, shape.conv_k,
@@ -3576,7 +3898,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          } else {
              kernels::gdn::conv1d_silu_strided(qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, conv_s,
                                                qkv_conv.data, tokens, qkv_dim, shape.conv_k,
-@@ -1018,12 +1027,34 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
+@@ -1018,12 +1023,22 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
              if (use_deferred) {
                  const kernels::dense::Q8Scratch q8 =
                      want_q8 ? kernels::dense::q8_1_scratch() : kernels::dense::Q8Scratch{};
@@ -3586,25 +3908,13 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
 -                    lw.gdn.norm_w, core_out.data, want_q8 ? q8.qs : nullptr,
 -                    want_q8 ? q8.ds : nullptr, state_->gdn_norm_counters, tokens,
 -                    deferred->tree_spec, c.stream, ba_stride);
-+                const bool can_fused_banks =
-+                    shape.head_dim == 128 && shape.conv_k == 4 &&
-+                    state_->gdn_norm_counters != nullptr &&
-+                    (deferred->tree_spec == nullptr || tokens <= kernels::k_max_tree_nodes);
-+                if (can_fused_banks && deferred->use_banks) {
++                if (deferred->use_banks) {
 +                    const kernels::gdn::DeferredBanks banks = make_gdn_deferred_banks(gdn_idx);
 +                    out_q8 = kernels::gdn::conv1d_recurrent_deferred_norm_gated_q8(
 +                        shape, qkv_in, qkv_stride, lw.gdn.conv_w, a_ptr, b_ptr, lw.gdn.a_log,
 +                        lw.gdn.dt_bias, lw.gdn.a_is_neg_exp, rec_s, z_in, z_stride, lw.gdn.norm_w,
 +                        core_out.data, want_q8 ? q8.qs : nullptr, want_q8 ? q8.ds : nullptr,
 +                        state_->gdn_norm_counters, tokens, deferred->tree_spec, banks, c.stream,
-+                        ba_stride);
-+                } else if (can_fused_banks) {
-+                    out_q8 = kernels::gdn::conv1d_recurrent_deferred_norm_gated_q8(
-+                        shape, qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
-+                        deferred->gdn_conv_in[gdn_idx], a_ptr, b_ptr, lw.gdn.a_log, lw.gdn.dt_bias,
-+                        lw.gdn.a_is_neg_exp, rec_s, z_in, z_stride, lw.gdn.norm_w, core_out.data,
-+                        want_q8 ? q8.qs : nullptr, want_q8 ? q8.ds : nullptr,
-+                        state_->gdn_norm_counters, tokens, deferred->tree_spec, c.stream,
 +                        ba_stride);
 +                } else {
 +                    out_q8 = kernels::gdn::recurrent_step_deferred_norm_gated_q8(
@@ -3617,7 +3927,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
                  norm_done = true;
              } else if (want_q8 && state_->gdn_norm_counters != nullptr) {
                  const kernels::dense::Q8Scratch q8 = kernels::dense::q8_1_scratch();
-@@ -1835,15 +1866,30 @@ void Qwen4Runtime::seal_step_all_layers(int m, cudaStream_t stream) const {
+@@ -1835,15 +1850,30 @@ void Qwen4Runtime::seal_step_all_layers(int m, cudaStream_t stream) const {
  
  void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, bool sparse_qsa,
                                      HeadMode head_mode, int pruned_top_k,
@@ -3649,7 +3959,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          def.gdn_qkv = state_->gdn_qkv_stash.data();
          def.gdn_conv_in = state_->gdn_conv_in_stash.data();
          def.gdn_ba = state_->gdn_ba_stash.data();
-@@ -1857,7 +1903,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+@@ -1857,7 +1887,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
      const int32_t* const tok_dev = is_tree ? tree_spec_dev->tokens : state_->dev_tokens;
  
      nn::Tensor<__nv_bfloat16> hc_state{state_->dev_hc_mid, m, hc_dim};
@@ -3658,7 +3968,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -1877,12 +1923,15 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+@@ -1877,12 +1907,15 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
      auto hc_norm = c.alloc<__nv_bfloat16>(m, hc_dim);
      bool hc_norm_valid = false;
      bool hc_q8_valid = false;
@@ -3675,7 +3985,33 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
      if (!c.is_measuring()) {
          seal_step_all_layers(m, c.stream);
      }
-@@ -1942,6 +1991,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1907,13 +1940,14 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+         .has_s8tc_q6k = req_top_k > 0 &&
+                         kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, m, req_top_k),
+     });
+-    if (head_path == models::HeadPath::pruned_argmax) {
++    if (head_path == models::HeadPath::pruned_argmax && head_mode == HeadMode::pruned_argmax) {
+         if (!c.is_measuring()) {
+             kernels::head::pruned::argmax(
+                 final_h.data, m, state_->pruned_unembed.weights, state_->pruned_unembed.index,
+                 state_->dev_argmax, state_->pruned_unembed.ws, c.stream, nullptr, 0.0f);
+         }
+-    } else if (head_path == models::HeadPath::pruned_topk) {
++    } else if (head_path == models::HeadPath::pruned_topk ||
++               head_path == models::HeadPath::pruned_argmax) {
+         if (!c.is_measuring()) {
+             kernels::head::pruned::topk(final_h.data, m, pruned_top_k,
+                                         state_->pruned_unembed.weights,
+@@ -1926,7 +1960,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+         auto ws = c.alloc_ws(kernels::dense::s8tc_q6k_topk_scratch_bytes(
+             m, weights_->lm_head.cols, model_.vocab_size, req_top_k));
+         if (!c.is_measuring()) {
+-            const bool is_argmax = (req_top_k == 1);
++            const bool is_argmax = head_mode == HeadMode::pruned_argmax;
+             kernels::dense::s8tc_q6k_topk(
+                 final_h.data, m, weights_->lm_head, model_.vocab_size, req_top_k,
+                 is_argmax ? state_->dev_argmax : state_->dev_topk_ids,
+@@ -1942,6 +1976,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
                                             HeadMode head_mode, int pruned_top_k,
                                             const kernels::TreeSpec* tree_spec_dev) {
      SEPPIA_CHECK(m >= 1 && m <= k_max_decode_m, "qwen4: decode width out of range");
@@ -3683,7 +4019,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
      ensure_kv_capacity(state_->cur_pos + m);
  
      const bool is_tree = (tree_spec_dev != nullptr);
-@@ -1951,18 +2001,36 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1951,18 +1986,36 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
      }
  
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
@@ -3721,7 +4057,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
      }
  
      const bool use_graph = allow_graph && graphs_enabled_;
-@@ -1972,38 +2040,71 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1972,38 +2025,71 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
      const int top_blocks = idx_budget / idx_ratio;
      const bool sparse_qsa = top_blocks > 0 && ((state_->cur_pos + m) / idx_ratio) > top_blocks;
  
@@ -3819,7 +4155,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          state_->ple_consumed_event[0].record(stream_.get());
          state_->ple_dev_in_use[0] = true;
      }
-@@ -2035,6 +2136,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
+@@ -2035,6 +2121,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
          ple_history_prev(state_->token_history, weights_->ple_table.params().ngram_size));
  }
  
@@ -3834,7 +4170,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
  void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool compact_tree,
                                         Stream s) {
      if (state_->num_full <= 0 || keep_tokens <= 0) return;
-@@ -2074,10 +2183,10 @@ void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool comp
+@@ -2074,10 +2168,10 @@ void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool comp
  
  void Qwen4Runtime::commit_decode_deferred(int linear_count,
                                            const kernels::TreeCommit* commit_dev,
@@ -3847,7 +4183,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          kernels::gdn::HeadMap hm = kernels::gdn::HeadMap::grouped;
          for (int il = 0; il < model_.num_layers; ++il) {
              const LayerWeights& lw = weights_->layers[static_cast<std::size_t>(il)];
-@@ -2103,10 +2212,14 @@ void Qwen4Runtime::commit_decode_deferred(int linear_count,
+@@ -2103,10 +2197,14 @@ void Qwen4Runtime::commit_decode_deferred(int linear_count,
  }
  
  void Qwen4Runtime::commit_decode_tree(int keep_tokens, int round_pos, bool need_dflash_taps,
@@ -3864,7 +4200,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
      if (state_->num_full > 0 && keep_tokens > 1) {
          kernels::attn::GqaCompactKv ckv{};
          ckv.format = state_->kv_fmt;
-@@ -2374,44 +2487,58 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2374,44 +2472,58 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
          !sparse_wide ||
          kernels::attn::qsa_index_select_scratch_bytes(n, state_->max_qsa_blocks) <=
              (std::size_t{32} << 20);
@@ -3951,7 +4287,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
                  if (ple_layer > 0) stage_ple_from_history(0, tokens);
                  state_->ple_ready_event[0].wait(stream_.get());
                  state_->ple_active_slot = 0;
-@@ -2420,12 +2547,15 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2420,12 +2532,15 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
                        next_layer_norm_w(il, model_.num_layers, false), false,
                        pos_dev_arg ? 0 : pos0, pos_dev_arg, nullptr, true, sparse_wide, &def,
                        record_taps ? taps.data : nullptr, ple_uva ? ple_tok_dev.data : nullptr);
@@ -3968,7 +4304,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
          bool dummy_q8 = false;
          uint16_t* const head_taps = (record_taps && last_slot >= 0) ? taps.data : nullptr;
          final_h = run_hc_mix(body_c, weights_->hc_head, hc_state, {}, nullptr, false, false,
-@@ -2440,25 +2570,59 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2440,25 +2555,59 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
          state_->host_pos_pinned[1] = static_cast<int64_t>(pos0) + state_->rope_pos_delta;
          CUDA_CHECK(cudaMemcpyAsync(state_->dev_pos, state_->host_pos_pinned, 2 * sizeof(int64_t),
                                     cudaMemcpyHostToDevice, stream_.get()));
@@ -4043,7 +4379,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6
      }
  
      const uint16_t* const tap_ptr =
-@@ -2477,6 +2641,7 @@ void Qwen4Runtime::sync_pending_draft_prompt() noexcept {
+@@ -2477,6 +2626,7 @@ void Qwen4Runtime::sync_pending_draft_prompt() noexcept {
  
  PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* drafter) {
      sync_pending_draft_prompt();
@@ -4704,7 +5040,7 @@ index 0000000000000000000000000000000000000000..8be09d84e70c3fd213a538e0d7c4fd6e
 +
 +}  // namespace seppia::models::qwen4
 diff --git a/src/models/qwen4/qwen4.cpp b/src/models/qwen4/qwen4.cpp
-index e3feb90eadac016adad427a319da7d77e802052f..3aa087361bae107787459f9f88cf41647202a06a 100644
+index e3feb90eadac016adad427a319da7d77e802052f..0650dceb2e087823d6b79230b4309448fe5d0a9a 100644
 --- a/src/models/qwen4/qwen4.cpp
 +++ b/src/models/qwen4/qwen4.cpp
 @@ -494,6 +494,11 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
@@ -4888,7 +5224,17 @@ index e3feb90eadac016adad427a319da7d77e802052f..3aa087361bae107787459f9f88cf4164
          state_->host_bitmask_pinned = reinterpret_cast<uint32_t*>(p + 4096);
          bind_penalty_host(p + pen_host_off, state_->penalty_buf);
      }
-@@ -1184,8 +1306,99 @@ void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
+@@ -859,8 +981,7 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
+ 
+ void Qwen4Runtime::allocate_scratch() {
+     std::size_t decode_bytes = 4096;
+-    for (int m_probe : {1, 3, 7, k_max_decode_m}) {
+-        if (m_probe > k_max_decode_m) continue;
++    for (int m_probe = 1; m_probe <= k_max_decode_m; ++m_probe) {
+         nn::Ctx m0 = nn::Ctx::measure();
+         emit_decode_full(m0, m_probe, false);
+         decode_bytes = std::max(decode_bytes, m0.total_bytes());
+@@ -1184,8 +1305,99 @@ void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
      }
  }
  
@@ -4988,7 +5334,7 @@ index e3feb90eadac016adad427a319da7d77e802052f..3aa087361bae107787459f9f88cf4164
      if (state_->has_ple) {
          state_->ple_prefetch.drain();
      }
-@@ -1255,6 +1468,7 @@ std::size_t Qwen4Runtime::full_rows_bytes(int tokens) const noexcept {
+@@ -1255,6 +1467,7 @@ std::size_t Qwen4Runtime::full_rows_bytes(int tokens) const noexcept {
  }
  
  void Qwen4Runtime::save_device_checkpoint() {
@@ -4996,7 +5342,7 @@ index e3feb90eadac016adad427a319da7d77e802052f..3aa087361bae107787459f9f88cf4164
      if (state_->gdn_arena) {
          CUDA_CHECK(cudaMemcpyAsync(state_->ckpt_gdn, state_->gdn_arena.data(),
                                     state_->gdn_arena.capacity_bytes(), cudaMemcpyDeviceToDevice,
-@@ -1305,6 +1519,14 @@ void Qwen4Runtime::save_drafter_checkpoint(draft::Drafter& drafter) {
+@@ -1305,6 +1518,14 @@ void Qwen4Runtime::save_drafter_checkpoint(draft::Drafter& drafter) {
  
  void Qwen4Runtime::restore_device_checkpoint() {
      sync_pending_draft_prompt();
@@ -5012,7 +5358,7 @@ index e3feb90eadac016adad427a319da7d77e802052f..3aa087361bae107787459f9f88cf4164
          CUDA_CHECK(cudaMemcpyAsync(state_->gdn_arena.data(), state_->ckpt_gdn,
                                     state_->gdn_arena.capacity_bytes(), cudaMemcpyDeviceToDevice,
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index 7fd3cbd64373bd84ea58be0795a8f76e9fdba04c..210d3563733a72f586bc4e5057037d194fcc6177 100644
+index 7fd3cbd64373bd84ea58be0795a8f76e9fdba04c..3ba4a0f68743571001432c3b4036186ef6bdb56d 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -428,6 +428,27 @@ SpecStats Qwen4Runtime::run_spec_decode(
@@ -5129,19 +5475,16 @@ index 7fd3cbd64373bd84ea58be0795a8f76e9fdba04c..210d3563733a72f586bc4e5057037d19
  
              if (use_fast_greedy) {
                  (void)run_decode_impl(m, true, true, HeadMode::pruned_argmax, 0);
-@@ -761,6 +807,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
- 
-             accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_draft);
-             next_tok = state_->host_accept_pinned->next;
-+            round_gdn_commit = {};
-+            round_gdn_commit.count = accepted + 1;
-+            for (int i = 0; i < round_gdn_commit.count; ++i) {
-+                round_gdn_commit.path[i] = static_cast<int8_t>(i);
-+            }
-         }
- 
+@@ -766,6 +812,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
          for (int i = 0; i < accepted; ++i) {
-@@ -808,29 +859,61 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             committed[static_cast<std::size_t>(i)] = batch_tokens[static_cast<std::size_t>(i + 1)];
+         }
++        SEPPIA_CHECK(next_tok >= 0 && next_tok < model_.vocab_size,
++                     "qwen4: speculative verifier returned an invalid token");
+         committed[static_cast<std::size_t>(accepted)] = next_tok;
+ 
+         const int raw_round_len = accepted + 1;
+@@ -808,29 +856,62 @@ SpecStats Qwen4Runtime::run_spec_decode(
  
          if (is_wide) {
              commit_wide_deferred(k_draft + 1, keep_acc + 1, round_pos);
@@ -5201,7 +5544,8 @@ index 7fd3cbd64373bd84ea58be0795a8f76e9fdba04c..210d3563733a72f586bc4e5057037d19
 -                tree_commit_pending = true;
              } else {
 -                commit_decode_tree(keep_acc + 1, round_pos, need_dflash_taps);
-+                if (async_linear_commit_enabled() && !pre_terminal && state_->aux_stream) {
++                if (need_dflash_taps && async_linear_commit_enabled() && !pre_terminal &&
++                    state_->aux_stream) {
 +                    const bool has_work =
 +                        include_gdn || (state_->has_ple && state_->ple_conv_in_stash != nullptr) ||
 +                        (state_->num_full > 0 && round_pos >= 0);
@@ -5222,7 +5566,7 @@ index 7fd3cbd64373bd84ea58be0795a8f76e9fdba04c..210d3563733a72f586bc4e5057037d19
          }
          for (int i = 0; i <= keep_acc; ++i) {
              state_->token_history.push_back(batch_tokens[static_cast<std::size_t>(i)]);
-@@ -839,6 +922,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -839,6 +920,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
          state_->cur_pos = pos;
  
          if (pre_terminal) {
