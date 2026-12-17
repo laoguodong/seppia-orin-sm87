@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d2ccee1f27edd6dd6604a86e4794aa9b93c34b92..d565929a64747f14ab91628f4646e2d8a16c7613 100644
+index d2ccee1..d565929 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
@@ -52,7 +52,7 @@ index d2ccee1f27edd6dd6604a86e4794aa9b93c34b92..d565929a64747f14ab91628f4646e2d8
      endif()
  
 diff --git a/CMakePresets.json b/CMakePresets.json
-index a7433bee56388a329df4f70df7630deecb75876d..102845ac36f45d0cbca0073392ab793f4f633722 100644
+index a7433be..102845a 100644
 --- a/CMakePresets.json
 +++ b/CMakePresets.json
 @@ -66,6 +66,17 @@
@@ -85,7 +85,7 @@ index a7433bee56388a329df4f70df7630deecb75876d..102845ac36f45d0cbca0073392ab793f
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index c88c31ffe1064a92b6ebc7da9fa326dca9cd46c5..7c8ddc918b4cd9a80248cc0a1c636dba90455ea4 100644
+index c88c31f..7c8ddc9 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
 @@ -27,14 +27,14 @@ enum class Kind : uint8_t {
@@ -106,7 +106,7 @@ index c88c31ffe1064a92b6ebc7da9fa326dca9cd46c5..7c8ddc918b4cd9a80248cc0a1c636dba
  enum class Mode : uint8_t {
      distribution,
 diff --git a/include/seppia/edit.h b/include/seppia/edit.h
-index 65db5870bda1ffae38ffaf004747f9ef3e0d4a89..388bf4b7d71704694bfcb042f2a8679d62d1c18f 100644
+index 65db587..388bf4b 100644
 --- a/include/seppia/edit.h
 +++ b/include/seppia/edit.h
 @@ -22,12 +22,12 @@ enum class Kind : uint8_t {
@@ -125,7 +125,7 @@ index 65db5870bda1ffae38ffaf004747f9ef3e0d4a89..388bf4b7d71704694bfcb042f2a8679d
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index ebfb4835d41d71b8295487052f036613b49ef389..3dd1040134912674b345fb0a3e70f8bb92c1d9ab 100644
+index ebfb483..3dd1040 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -60,14 +60,14 @@ enum class CancelReason : uint8_t {
@@ -204,7 +204,7 @@ index ebfb4835d41d71b8295487052f036613b49ef389..3dd1040134912674b345fb0a3e70f8bb
  constexpr std::string_view name_of(PleIoPreference p) noexcept {
      return lookup_name(k_ple_io_names, p);
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
-index 21f94873e096a28e13e284f68da5d0a21b041ff4..eed31a7b0057497374600d72702194b0c5a34792 100644
+index 21f9487..eed31a7 100644
 --- a/include/seppia/gpu.h
 +++ b/include/seppia/gpu.h
 @@ -30,30 +30,30 @@ enum class Preset : uint8_t {
@@ -245,7 +245,7 @@ index 21f94873e096a28e13e284f68da5d0a21b041ff4..eed31a7b0057497374600d72702194b0
  enum class CtxMode : uint8_t {
      fixed,
 diff --git a/include/seppia/kv.h b/include/seppia/kv.h
-index 637a712e4c3d6cef3749fa06c18cf2da1ff0cbe4..7a87039108521580ef88d3d38d9f3fde7750c5ee 100644
+index 637a712..7a87039 100644
 --- a/include/seppia/kv.h
 +++ b/include/seppia/kv.h
 @@ -28,7 +28,7 @@ enum class Format : uint8_t {
@@ -267,7 +267,7 @@ index 637a712e4c3d6cef3749fa06c18cf2da1ff0cbe4..7a87039108521580ef88d3d38d9f3fde
  inline constexpr std::size_t k_format_count = k_format_names.size();
  
 diff --git a/include/seppia/tier.h b/include/seppia/tier.h
-index d6a4557627cc301135d1659893da240e077544fb..597e80a7fb59fd45a5a32fac3201a8affc884787 100644
+index d6a4557..597e80a 100644
 --- a/include/seppia/tier.h
 +++ b/include/seppia/tier.h
 @@ -42,11 +42,11 @@ enum class CacheIsolation : uint8_t {
@@ -299,7 +299,7 @@ index d6a4557627cc301135d1659893da240e077544fb..597e80a7fb59fd45a5a32fac3201a8af
  constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
      return lookup_name(k_recurrent_state_dtype_names, dtype);
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
-index cdbdfee96ef68415e0b14c21dffa03858d2b565a..af253bc9b5a8e7b7a76ea534b7ca3542f1379a3d 100644
+index cdbdfee..af253bc 100644
 --- a/include/seppia/weights.h
 +++ b/include/seppia/weights.h
 @@ -103,7 +103,7 @@ enum class DenseFormat : uint8_t {
@@ -350,7 +350,7 @@ index cdbdfee96ef68415e0b14c21dffa03858d2b565a..af253bc9b5a8e7b7a76ea534b7ca3542
  using kernels::Exl3Codebook;
  using kernels::ExpertLayout;
 diff --git a/src/cli/doctor.h b/src/cli/doctor.h
-index 5d6faa66e26db50f60a33734acd887782447ba6a..5ef80f3b98c8d53298398ad585c8ee4423a11fcf 100644
+index 5d6faa6..5ef80f3 100644
 --- a/src/cli/doctor.h
 +++ b/src/cli/doctor.h
 @@ -10,7 +10,17 @@
@@ -503,7 +503,7 @@ index 5d6faa66e26db50f60a33734acd887782447ba6a..5ef80f3b98c8d53298398ad585c8ee44
  
      int next_row = 4;
 diff --git a/src/core/heap.cpp b/src/core/heap.cpp
-index 168d45d77dd0f7f1b03b3e2d830c04f1609e6eda..1eac02ea5cd1bf9ae4853995b2de9ca9c5356e39 100644
+index 168d45d..1eac02e 100644
 --- a/src/core/heap.cpp
 +++ b/src/core/heap.cpp
 @@ -128,6 +128,12 @@ bool probe_vmm(int device) noexcept {
@@ -520,7 +520,7 @@ index 168d45d77dd0f7f1b03b3e2d830c04f1609e6eda..1eac02ea5cd1bf9ae4853995b2de9ca9
      std::size_t gran = 0;
      if (dl.api.mem_get_granularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) !=
 diff --git a/src/core/memory.cpp b/src/core/memory.cpp
-index 7edfed29eea8c91c9adcf1c39a4964cfff087d55..cb1685023966e882ee5aa1743b06e504a393695f 100644
+index 7edfed2..cb16850 100644
 --- a/src/core/memory.cpp
 +++ b/src/core/memory.cpp
 @@ -8,6 +8,7 @@
@@ -559,7 +559,7 @@ index 7edfed29eea8c91c9adcf1c39a4964cfff087d55..cb1685023966e882ee5aa1743b06e504
                                    std::string* error_out, const char* perf_key) {
      if (error_out) error_out->clear();
 diff --git a/src/core/memory.h b/src/core/memory.h
-index f07a97dc911383b2d92e212929475eb39051cd2d..dbdecb8a0c027cab17429fe9a0b898ed74189dcf 100644
+index f07a97d..dbdecb8 100644
 --- a/src/core/memory.h
 +++ b/src/core/memory.h
 @@ -193,6 +193,8 @@ PinCheckResult check_pin_headroom_with_trim(std::size_t span_bytes, std::size_t
@@ -572,7 +572,7 @@ index f07a97dc911383b2d92e212929475eb39051cd2d..dbdecb8a0c027cab17429fe9a0b898ed
                                    std::size_t headroom_bytes = k_default_pin_headroom_bytes,
                                    std::string* error_out = nullptr,
 diff --git a/src/core/os/direct_io.cpp b/src/core/os/direct_io.cpp
-index faa69f422a3173db4e638e2ba8ee49fbfaca37ca..e35cb9693961eeec748d15cd1b6c791ab9dff6da 100644
+index faa69f4..e35cb96 100644
 --- a/src/core/os/direct_io.cpp
 +++ b/src/core/os/direct_io.cpp
 @@ -28,6 +28,7 @@
@@ -596,7 +596,7 @@ index faa69f422a3173db4e638e2ba8ee49fbfaca37ca..e35cb9693961eeec748d15cd1b6c791a
              sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
              sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
 diff --git a/src/core/perf.cpp b/src/core/perf.cpp
-index 043a6fdcd7bc92f6b2b4274b6f4eb786c0c90708..452d774c2d78cadc0a5ffc4beeb2c9f9029df179 100644
+index 043a6fd..452d774 100644
 --- a/src/core/perf.cpp
 +++ b/src/core/perf.cpp
 @@ -5,7 +5,7 @@
@@ -747,8 +747,676 @@ index 043a6fdcd7bc92f6b2b4274b6f4eb786c0c90708..452d774c2d78cadc0a5ffc4beeb2c9f9
      }
      return warns;
  }
+diff --git a/src/engine/kv_pool.cpp b/src/engine/kv_pool.cpp
+index d57be09..157a097 100644
+--- a/src/engine/kv_pool.cpp
++++ b/src/engine/kv_pool.cpp
+@@ -6,6 +6,7 @@
+ #include <array>
+ #include <cstring>
+ #include <limits>
++#include <ranges>
+ #include <stdexcept>
+ #include <string>
+ 
+@@ -20,14 +21,17 @@ void require_arg(bool cond, const char* msg) {
+     if (!cond) throw std::invalid_argument(msg);
+ }
+ 
++bool image_overlaps(const tier::ImageDigest& img, int start_token, int64_t end_token) noexcept {
++    return img.token_count > 0 && img.start_token < end_token &&
++           static_cast<int64_t>(img.start_token) + img.token_count > start_token;
++}
++
+ bool any_image_overlaps_range(int start_token, int token_count,
+                               std::span<const tier::ImageDigest> images) noexcept {
+     if (images.empty() || token_count <= 0) return false;
+     const int64_t range_end = static_cast<int64_t>(start_token) + token_count;
+     for (const tier::ImageDigest& img : images) {
+-        if (img.token_count <= 0) continue;
+-        const int64_t img_end = static_cast<int64_t>(img.start_token) + img.token_count;
+-        if (img.start_token < range_end && img_end > start_token) return true;
++        if (image_overlaps(img, start_token, range_end)) return true;
+     }
+     return false;
+ }
+@@ -77,6 +81,9 @@ KvPool::KvPool(const KvPoolConfig& config) : cfg_(config) {
+     tier_nodes_.emplace_back();
+ 
+     checkpoint_owner_node_.assign(static_cast<std::size_t>(cfg_.checkpoint_slots), k_invalid_node);
++    if (kv::is_sealed(cfg_.kv_format) && cfg_.branch_mode == models::BranchMode::checkpointed) {
++        sealed_checkpoints_.resize(static_cast<std::size_t>(cfg_.checkpoint_slots));
++    }
+     free_checkpoint_slots_.reserve(static_cast<std::size_t>(cfg_.checkpoint_slots));
+     for (int32_t c = cfg_.checkpoint_slots - 1; c >= 0; --c) free_checkpoint_slots_.push_back(c);
+ }
+@@ -343,6 +350,7 @@ void KvPool::evict_leaf_node_locked(int32_t node_id) {
+     const int32_t parent_id = node.parent;
+     unlink_child_locked(parent_id, node_id);
+     release_checkpoint_locked(node);
++    release_sealed_checkpoints_locked(node_id);
+     for (int32_t pid : node.pages) {
+         pages_[static_cast<std::size_t>(pid)].radix_node = k_invalid_node;
+         --cached_unpinned_page_count_;
+@@ -359,6 +367,7 @@ void KvPool::trim_leaf_tail_locked(int32_t node_id, int32_t trim_pages) {
+     require_logic(trim_pages > 0 && trim_pages < cur_pages, "KvPool: invalid trim_pages");
+     const int32_t keep_pages = cur_pages - trim_pages;
+     release_checkpoint_locked(node);
++    release_sealed_checkpoints_locked(node_id);
+     node.tier_store_id = 0;
+ 
+     for (int32_t i = keep_pages; i < cur_pages; ++i) {
+@@ -444,6 +453,22 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+     int32_t best_pages = 0;
+     int32_t best_ckpt_slot = -1;
+     uint64_t best_tier_id = 0;
++    int32_t best_shared_pages = 0;
++    const auto consider_sealed_checkpoint = [&](int32_t node_id) {
++        const int32_t offset = matched_pages * cfg_.page_tokens;
++        const int32_t id = match_sealed_checkpoint_locked(
++            node_id, offset, max_match_tokens, prompt, images, eff_tenant);
++        if (id < 0) return;
++        const int32_t tail_pages = static_cast<int32_t>(
++            sealed_checkpoints_[static_cast<std::size_t>(id)].tail_tokens.size()) / cfg_.page_tokens;
++        const int32_t full_pages = matched_pages + tail_pages;
++        if (full_pages < best_pages || (full_pages == best_pages && best_ckpt_slot >= 0)) return;
++        best_pages = full_pages;
++        best_shared_pages = matched_pages;
++        best_ckpt_slot = id;
++        best_tier_id = 0;
++    };
++    if (!sealed_checkpoints_.empty()) consider_sealed_checkpoint(0);
+ 
+     while (matched_pages < max_match_pages) {
+         const int32_t tok_off = matched_pages * cfg_.page_tokens;
+@@ -466,31 +491,24 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+             const int32_t aligned = align_down_pages(matched_pages);
+             if (aligned > best_pages) {
+                 best_pages = aligned;
++                best_shared_pages = aligned;
+                 best_ckpt_slot = -1;
+                 best_tier_id = (full_edge && aligned == matched_pages) ? child.tier_store_id : 0;
+             }
+         } else if (full_edge &&
+                    ((matched_pages * cfg_.page_tokens) % cfg_.min_prefix_align_tokens) == 0 &&
+-                   (child.checkpoint_slot >= 0 || child.tier_store_id != 0)) {
++                   (child.checkpoint_slot >= 0 || child.tier_store_id != 0) &&
++                   matched_pages > best_pages) {
+             best_pages = matched_pages;
++            best_shared_pages = matched_pages;
+             best_ckpt_slot = child.checkpoint_slot;
+             best_tier_id = child.tier_store_id;
+         }
+         if (!full_edge) break;
++        if (!sealed_checkpoints_.empty()) consider_sealed_checkpoint(child_id);
+         cur = child_id;
+         cur_hash = child.page_chain_hashes.back();
+     }
+-    if (best_pages <= 0) {
+-        const auto [tier_pages, tier_id] =
+-            match_tier_prefix_locked(prompt, images, eff_tenant, max_match_pages);
+-        if (tier_id != 0 && tier_pages > 0) {
+-            const int reused_tokens = tier_pages * cfg_.page_tokens;
+-            prefix_hit_tokens_ += static_cast<uint64_t>(reused_tokens);
+-            return KvMatchResult{reused_tokens, -1, tier_id, {}};
+-        }
+-        return {};
+-    }
+-
+     const auto [tier_pages, tier_id] =
+         match_tier_prefix_locked(prompt, images, eff_tenant, max_match_pages);
+     if (tier_id != 0 && tier_pages > best_pages) {
+@@ -499,6 +517,7 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+         return KvMatchResult{reused_tokens, -1, tier_id, {}};
+     }
+ 
++    if (best_pages <= 0) return {};
+     const int reused_tokens = best_pages * cfg_.page_tokens;
+     prefix_hit_tokens_ += static_cast<uint64_t>(reused_tokens);
+     if (cfg_.branch_mode == models::BranchMode::checkpointed && best_ckpt_slot < 0 &&
+@@ -506,11 +525,14 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+         return KvMatchResult{reused_tokens, -1, best_tier_id, {}};
+     }
+     const uint64_t tick = ++lru_clock_;
+-    for (std::size_t i = 0; i < path_nodes.size(); ++i) {
++    if (best_ckpt_slot >= 0 && !sealed_checkpoints_.empty()) {
++        sealed_checkpoints_[static_cast<std::size_t>(best_ckpt_slot)].last_used_tick = tick;
++    }
++    for (std::size_t i = 0; best_shared_pages > 0 && i < path_nodes.size(); ++i) {
+         nodes_[static_cast<std::size_t>(path_nodes[i])].last_used_tick = tick;
+-        if (path_node_end_pages[i] >= best_pages) break;
++        if (path_node_end_pages[i] >= best_shared_pages) break;
+     }
+-    path_pages.resize(static_cast<std::size_t>(best_pages));
++    path_pages.resize(static_cast<std::size_t>(best_shared_pages));
+     return KvMatchResult{reused_tokens, best_ckpt_slot, best_tier_id, std::move(path_pages)};
+ }
+ 
+@@ -657,6 +679,11 @@ KvCowResult KvPool::cow_page(int32_t slot_id, int32_t logical_page_idx) {
+     return KvCowResult{old_pid, new_pid, true, true};
+ }
+ 
++int32_t KvPool::sealable_pages(int32_t tokens) const noexcept {
++    const int32_t tail_tokens = kv::is_sealed(cfg_.kv_format) ? kv::k_seal_eff_tail_tokens : 0;
++    return std::max(0, tokens - tail_tokens) / cfg_.page_tokens;
++}
++
+ KvSealResult KvPool::seal_pages(int32_t slot_id, std::span<const int32_t> all_tokens,
+                                 std::span<const tier::ImageDigest> images, bool force_seal_tail) {
+     std::lock_guard lock(mu_);
+@@ -664,12 +691,10 @@ KvSealResult KvPool::seal_pages(int32_t slot_id, std::span<const int32_t> all_to
+     if (cfg_.isolation == tier::CacheIsolation::off) return {};
+ 
+     ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
+-    int32_t sealable_tokens = static_cast<int32_t>(all_tokens.size());
+-    if (kv::is_sealed(cfg_.kv_format) && !force_seal_tail) {
+-        sealable_tokens = std::max(0, sealable_tokens - kv::k_seal_eff_tail_tokens);
+-    }
+-    const int32_t full_pages =
+-        std::min(sealable_tokens / cfg_.page_tokens, static_cast<int32_t>(slot.pages.size()));
++    const auto tokens = static_cast<int32_t>(all_tokens.size());
++    const int32_t eligible_pages =
++        force_seal_tail ? tokens / cfg_.page_tokens : sealable_pages(tokens);
++    const int32_t full_pages = std::min(eligible_pages, static_cast<int32_t>(slot.pages.size()));
+     if (full_pages <= slot.sealed_pages) return {};
+ 
+     const uint64_t eff_tenant = slot.tenant_ns;
+@@ -815,6 +840,9 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
+     check_slot_active_locked(slot_id, "attach_checkpoint");
+     if (cfg_.isolation == tier::CacheIsolation::off || cfg_.checkpoint_slots == 0) return {};
+     const ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
++    if (!sealed_checkpoints_.empty()) {
++        return attach_sealed_checkpoint_locked(slot, prefix_tokens, images, is_intermediate);
++    }
+     const int32_t target_id =
+         find_or_split_node_at_prefix_locked(prefix_tokens, images, slot.tenant_ns);
+     if (target_id <= 0) return {};
+@@ -882,6 +910,105 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
+     return res;
+ }
+ 
++void KvPool::release_sealed_checkpoint_locked(int32_t checkpoint_slot) noexcept {
++    const auto index = static_cast<std::size_t>(checkpoint_slot);
++    sealed_checkpoints_[index] = {};
++    checkpoint_owner_node_[index] = k_invalid_node;
++    free_checkpoint_slots_.push_back(checkpoint_slot);
++}
++
++void KvPool::release_sealed_checkpoints_locked(int32_t node_id) noexcept {
++    for (std::size_t i = 0; i < sealed_checkpoints_.size(); ++i) {
++        if (checkpoint_owner_node_[i] == node_id) {
++            release_sealed_checkpoint_locked(static_cast<int32_t>(i));
++        }
++    }
++}
++
++void KvPool::discard_sealed_checkpoint(int32_t checkpoint_slot) {
++    std::lock_guard lock(mu_);
++    const auto index = static_cast<std::size_t>(checkpoint_slot);
++    if (index < sealed_checkpoints_.size() && checkpoint_owner_node_[index] != k_invalid_node) {
++        release_sealed_checkpoint_locked(checkpoint_slot);
++    }
++}
++
++int32_t KvPool::match_sealed_checkpoint_locked(
++    int32_t node_id, int offset_tokens, int max_tokens, std::span<const int32_t> tokens,
++    std::span<const tier::ImageDigest> images, uint64_t tenant_ns) const noexcept {
++    int32_t best = -1;
++    int best_end = offset_tokens;
++    for (std::size_t i = 0; i < sealed_checkpoints_.size(); ++i) {
++        if (checkpoint_owner_node_[i] != node_id) continue;
++        const SealedCheckpoint& ck = sealed_checkpoints_[i];
++        const int end = offset_tokens + static_cast<int>(ck.tail_tokens.size());
++        if (ck.tenant_ns != tenant_ns || end <= best_end || end > max_tokens ||
++            !std::equal(ck.tail_tokens.begin(), ck.tail_tokens.end(), tokens.begin() + offset_tokens)) {
++            continue;
++        }
++
++        auto overlapping = images | std::views::filter([&](const tier::ImageDigest& img) {
++            return image_overlaps(img, offset_tokens, end);
++        });
++        if (!std::ranges::equal(overlapping, ck.tail_images)) continue;
++
++        best = static_cast<int32_t>(i);
++        best_end = end;
++    }
++    return best;
++}
++
++KvCheckpointResult KvPool::attach_sealed_checkpoint_locked(
++    const ActiveSlot& slot, std::span<const int32_t> prefix_tokens,
++    std::span<const tier::ImageDigest> images, bool is_intermediate) {
++    const auto tokens = static_cast<int32_t>(prefix_tokens.size());
++    if (tokens <= 0 || tokens % cfg_.min_prefix_align_tokens != 0 ||
++        tokens / cfg_.page_tokens > static_cast<int32_t>(slot.pages.size())) {
++        return {};
++    }
++    const int32_t shared_pages = sealable_pages(tokens);
++    if (shared_pages > slot.sealed_pages) return {};
++    const int32_t offset = shared_pages * cfg_.page_tokens;
++    const int32_t node_id = shared_pages == 0
++                                ? 0
++                                : find_or_split_node_at_prefix_locked(
++                                      prefix_tokens.first(static_cast<std::size_t>(offset)),
++                                      images, slot.tenant_ns);
++    if (node_id == k_invalid_node) return {};
++
++    const int32_t existing =
++        match_sealed_checkpoint_locked(node_id, offset, tokens, prefix_tokens, images, slot.tenant_ns);
++    const uint64_t tick = ++lru_clock_;
++    if (existing >= 0) {
++        SealedCheckpoint& ck = sealed_checkpoints_[static_cast<std::size_t>(existing)];
++        if (ck.tail_tokens.size() == static_cast<std::size_t>(tokens - offset)) {
++            ck.last_used_tick = tick;
++            ck.is_intermediate = ck.is_intermediate && is_intermediate;
++            return KvCheckpointResult{existing, false, std::nullopt, shared_pages};
++        }
++    }
++
++    SealedCheckpoint saved{slot.tenant_ns, tick, is_intermediate, {}, {}};
++    saved.tail_tokens.assign(prefix_tokens.begin() + offset, prefix_tokens.end());
++    for (const tier::ImageDigest& img : images) {
++        if (image_overlaps(img, offset, tokens)) saved.tail_images.push_back(img);
++    }
++    if (free_checkpoint_slots_.empty()) {
++        const auto victim = std::min_element(sealed_checkpoints_.begin(), sealed_checkpoints_.end(),
++            [](const SealedCheckpoint& a, const SealedCheckpoint& b) {
++                if (a.is_intermediate != b.is_intermediate) return a.is_intermediate;
++                return a.last_used_tick < b.last_used_tick;
++            });
++        release_sealed_checkpoint_locked(static_cast<int32_t>(victim - sealed_checkpoints_.begin()));
++    }
++    const int32_t ckpt_id = free_checkpoint_slots_.back();
++    free_checkpoint_slots_.pop_back();
++    checkpoint_owner_node_[static_cast<std::size_t>(ckpt_id)] = node_id;
++    sealed_checkpoints_[static_cast<std::size_t>(ckpt_id)] = std::move(saved);
++    nodes_[static_cast<std::size_t>(node_id)].last_used_tick = tick;
++    return KvCheckpointResult{ckpt_id, true, std::nullopt, shared_pages};
++}
++
+ void KvPool::release_slot_locked(int32_t slot_id) {
+     check_slot_active_locked(slot_id, "release_slot");
+     ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
+diff --git a/src/engine/kv_pool.h b/src/engine/kv_pool.h
+index ddc247e..c01378b 100644
+--- a/src/engine/kv_pool.h
++++ b/src/engine/kv_pool.h
+@@ -36,6 +36,12 @@ struct KvMatchResult {
+     int32_t checkpoint_slot = -1;
+     uint64_t tier_store_id = 0;
+     std::vector<int32_t> page_ids;
++
++    bool is_l1_hit() const noexcept { return checkpoint_slot >= 0 || !page_ids.empty(); }
++    int private_prefix_pages(int page_tokens) const noexcept {
++        return checkpoint_slot < 0 ? 0
++                                   : reused_tokens / page_tokens - static_cast<int>(page_ids.size());
++    }
+ };
+ 
+ struct KvStepReserveRequest {
+@@ -83,6 +89,7 @@ struct KvCheckpointResult {
+     int32_t checkpoint_slot = -1;
+     bool is_newly_attached = false;
+     std::optional<KvEvictedCheckpoint> evicted;
++    int shared_pages = 0;
+ };
+ 
+ struct KvPreemptedSlot {
+@@ -176,6 +183,8 @@ class KvPool {
+     std::vector<KvCachedBranch> recent_unparked_branches(int min_tokens,
+                                                          std::size_t max_branches = 8) const;
+ 
++    void discard_sealed_checkpoint(int32_t checkpoint_slot);
++
+     std::optional<KvPreemptedSlot> preempt_slot(int32_t slot_id);
+     void release_slot(int32_t slot_id);
+ 
+@@ -224,6 +233,14 @@ class KvPool {
+         std::unordered_map<uint64_t, int32_t> children;
+     };
+ 
++    struct SealedCheckpoint {
++        uint64_t tenant_ns = 0;
++        uint64_t last_used_tick = 0;
++        bool is_intermediate = false;
++        std::vector<int32_t> tail_tokens;
++        std::vector<tier::ImageDigest> tail_images;
++    };
++
+     struct TierNode {
+         int32_t parent = k_invalid_node;
+         uint64_t tenant_ns = 0;
+@@ -269,6 +286,16 @@ class KvPool {
+                                     std::span<const int32_t> tokens,
+                                     std::span<const tier::ImageDigest> images) const noexcept;
+     void release_checkpoint_locked(RadixNode& node) noexcept;
++    void release_sealed_checkpoint_locked(int32_t checkpoint_slot) noexcept;
++    void release_sealed_checkpoints_locked(int32_t node_id) noexcept;
++    int32_t match_sealed_checkpoint_locked(int32_t node_id, int offset_tokens,
++                                           int max_tokens, std::span<const int32_t> tokens,
++                                           std::span<const tier::ImageDigest> images,
++                                           uint64_t tenant_ns) const noexcept;
++    KvCheckpointResult attach_sealed_checkpoint_locked(
++        const ActiveSlot& slot, std::span<const int32_t> prefix_tokens,
++        std::span<const tier::ImageDigest> images, bool is_intermediate);
++    int32_t sealable_pages(int32_t tokens) const noexcept;
+     int32_t split_node_locked(int32_t node_id, int32_t split_pages);
+     void schedule_evict_if_eligible_locked(int32_t node_id);
+     void pin_page_locked(int32_t page_id);
+@@ -319,6 +346,7 @@ class KvPool {
+     std::priority_queue<EvictEntry, std::vector<EvictEntry>, std::greater<EvictEntry>> evict_heap_;
+     std::vector<int32_t> free_checkpoint_slots_;
+     std::vector<int32_t> checkpoint_owner_node_;
++    std::vector<SealedCheckpoint> sealed_checkpoints_;
+     std::vector<TierNode> tier_nodes_;
+ };
+ 
+diff --git a/src/engine/kv_pool_vmm.cpp b/src/engine/kv_pool_vmm.cpp
+index 3c20ffa..a7c523a 100644
+--- a/src/engine/kv_pool_vmm.cpp
++++ b/src/engine/kv_pool_vmm.cpp
+@@ -47,6 +47,7 @@ int KvPool::highest_live_page_id() const {
+ int KvPool::evict_cached_above(int page_limit) {
+     std::lock_guard lock(mu_);
+     int evicted_pages = 0;
++    if (page_limit <= 0) release_sealed_checkpoints_locked(0);
+     const auto node_has_high = [&](int32_t nid) noexcept {
+         for (int32_t pid : nodes_[static_cast<std::size_t>(nid)].pages) {
+             if (pid >= page_limit) return true;
+@@ -187,6 +188,15 @@ void KvPool::verify_nodes_locked() const {
+                           "KvPool::verify_invariants: checkpoint owner mismatch");
+         }
+     }
++    for (std::size_t i = 0; i < sealed_checkpoints_.size(); ++i) {
++        const int32_t owner = checkpoint_owner_node_[i];
++        if (owner == k_invalid_node) continue;
++        require_logic(owner >= 0 && owner < static_cast<int32_t>(nodes_.size()) &&
++                          nodes_[static_cast<std::size_t>(owner)].is_alive &&
++                          !sealed_checkpoints_[i].tail_tokens.empty(),
++                      "KvPool::verify_invariants: sealed checkpoint owner mismatch");
++        ++counted_ckpts;
++    }
+     require_logic(counted_nodes == alive_radix_nodes_,
+                   "KvPool::verify_invariants: alive_radix_nodes_ mismatch");
+     require_logic(counted_ckpts + static_cast<int>(free_checkpoint_slots_.size()) ==
+diff --git a/src/engine/live.cpp b/src/engine/live.cpp
+index 45dd033..b039e36 100644
+--- a/src/engine/live.cpp
++++ b/src/engine/live.cpp
+@@ -1,5 +1,6 @@
+ #include "engine/live.h"
+ 
++#include "core/check.h"
+ #include "core/cuda_check.h"
+ #include "core/heap.h"
+ #include "core/log.h"
+@@ -416,6 +417,33 @@ class LiveEngine final : public Engine {
+             }
+             return {f, t};
+         };
++        const std::size_t checkpoint_tail_bytes =
++            plan::sealed_checkpoint_tail_bytes(bspec, runtime_->kv_format());
++        if (checkpoint_tail_bytes > 0 && bspec.checkpoint_slots > 0 &&
++            loop_cfg.cache_isolation != tier::CacheIsolation::off) {
++            checkpoint_tails_ = cuda::DeviceBuffer(
++                checkpoint_tail_bytes * static_cast<std::size_t>(bspec.checkpoint_slots));
++            const auto tail_data = [this, checkpoint_tail_bytes](int32_t slot) {
++                return static_cast<std::byte*>(checkpoint_tails_.data()) +
++                       static_cast<std::size_t>(slot) * checkpoint_tail_bytes;
++            };
++            host_ops.save_checkpoint_tail =
++                [this, tail_data, checkpoint_tail_bytes](int32_t slot, std::span<const int32_t> pages) {
++                    const std::size_t bytes = runtime_->pack_pages(pages, std::nullopt, nullptr, 0);
++                    SEPPIA_CHECK(bytes > 0 && bytes <= checkpoint_tail_bytes,
++                                 "engine: invalid sealed checkpoint tail size");
++                    const std::size_t saved =
++                        runtime_->pack_pages(pages, std::nullopt, tail_data(slot), bytes);
++                    SEPPIA_CHECK(saved == bytes, "engine: incomplete sealed checkpoint tail");
++                };
++            host_ops.restore_checkpoint_tail =
++                [this, tail_data, checkpoint_tail_bytes](int32_t slot, std::span<const int32_t> pages) {
++                    const std::size_t bytes = runtime_->pack_pages(pages, std::nullopt, nullptr, 0);
++                    SEPPIA_CHECK(bytes > 0 && bytes <= checkpoint_tail_bytes,
++                                 "engine: invalid sealed checkpoint tail size");
++                    runtime_->unpack_pages(pages, std::nullopt, tail_data(slot), bytes);
++                };
++        }
+         aux_park_stream_ = cuda::OwnedStream::create(true);
+         park_handoff_ev_ = cuda::Event::create(cudaEventDisableTiming);
+ 
+@@ -881,6 +909,7 @@ class LiveEngine final : public Engine {
+     std::unique_ptr<tier::Store> store_;
+     cuda::OwnedStream aux_park_stream_;
+     cuda::Event park_handoff_ev_;
++    cuda::DeviceBuffer checkpoint_tails_;
+     cuda::DeviceBuffer park_bounce_;
+     cuda::PinnedHost park_pinned_stage_;
+     bool park_pinned_stage_failed_ = false;
+diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
+index 6e02a17..7be90f1 100644
+--- a/src/engine/loop.cpp
++++ b/src/engine/loop.cpp
+@@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
+ }
+ 
+ KvPoolConfig make_pool_config(const models::BatchSpec& spec, kv::Format kv_fmt,
+-                              tier::CacheIsolation isolation) noexcept {
++                              tier::CacheIsolation isolation, bool has_checkpoint_tail) noexcept {
+     KvPoolConfig cfg{};
+     cfg.page_tokens = spec.page_tokens > 0 ? spec.page_tokens : 16;
+     cfg.min_prefix_align_tokens =
+@@ -32,7 +32,9 @@ KvPoolConfig make_pool_config(const models::BatchSpec& spec, kv::Format kv_fmt,
+     cfg.reserved_max_pages = std::max(1, spec.max_kv_pages);
+     cfg.mapped_pages = std::clamp(spec.mapped_kv_pages, 0, cfg.reserved_max_pages);
+     cfg.grow_step_pages = std::max(1, std::min(512, cfg.reserved_max_pages));
+-    cfg.checkpoint_slots = std::max(0, spec.checkpoint_slots);
++    cfg.checkpoint_slots = kv::is_sealed(kv_fmt) && !has_checkpoint_tail
++                               ? 0
++                               : std::max(0, spec.checkpoint_slots);
+     cfg.branch_mode = spec.branch_mode;
+     cfg.isolation = isolation;
+     cfg.kv_format = kv_fmt;
+@@ -50,7 +52,8 @@ Loop::Loop(models::ModelRuntime& runtime, draft::Drafter* drafter, tier::Store*
+       ops_(std::move(ops)),
+       clock_(std::move(clock)),
+       batch_spec_(runtime.batch_spec()),
+-      kv_pool_(make_pool_config(batch_spec_, runtime.kv_format(), config.cache_isolation)) {
++      kv_pool_(make_pool_config(batch_spec_, runtime.kv_format(), config.cache_isolation,
++                                ops_.save_checkpoint_tail && ops_.restore_checkpoint_tail)) {
+     reload_tier_index();
+     if (store_ != nullptr && ops_.snapshot_pages_to_bytes != nullptr) {
+         bg_park_worker_ = std::thread([this] { bg_park_main(); });
+@@ -244,6 +247,18 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
+     if (cow.is_ok && cow.is_copied) sync_slot_pages(ar.slot_id);
+ }
+ 
++void Loop::restore_checkpoint(int32_t slot_id, const KvMatchResult& match) {
++    const int tail_pages = match.private_prefix_pages(kv_pool_.config().page_tokens);
++    if (tail_pages > 0) {
++        const std::vector<int32_t> pages = kv_pool_.slot_pages(slot_id);
++        ops_.restore_checkpoint_tail(match.checkpoint_slot,
++            std::span<const int32_t>(pages).subspan(match.page_ids.size(),
++                                                    static_cast<std::size_t>(tail_pages)));
++    }
++    runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
++                       models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
++}
++
+ models::SlotSampling Loop::build_slot_sampling(const ActiveReq& ar, bool has_gumbel) const noexcept {
+     const Sampling& s = ar.req->sampling;
+     models::SlotSampling out{};
+@@ -433,7 +448,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+ 
+     const int page_tokens = kv_pool_.config().page_tokens;
+     KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
+-    const bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
++    const bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
+     ReuseMode reuse = (!radix_tier_hit && match.reused_tokens > 0)
+                           ? (match.checkpoint_slot >= 0 ? ReuseMode::checkpoint : ReuseMode::extend)
+                           : ReuseMode::none;
+@@ -460,9 +475,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+ 
+     const int l1_reused = radix_tier_hit ? 0 : match.reused_tokens;
+     const int target_reused = tier_hit ? tier_hit->matched_tokens : l1_reused;
+-    const int unmatched = static_cast<int>(full_tokens.size()) - target_reused;
++    const int private_prefix_pages = match.private_prefix_pages(page_tokens);
++    const int unmatched = static_cast<int>(full_tokens.size()) - target_reused +
++                          (tier_hit ? 0 : private_prefix_pages * page_tokens);
+     const int initial_extra_pages =
+-        tier_hit ? math::ceil_div(target_reused, page_tokens) : 1;
++        tier_hit ? math::ceil_div(target_reused, page_tokens) : 1 + private_prefix_pages;
+ 
+     KvPoolStats ks = kv_pool_.stats();
+     if (!plan::can_admit(ks, page_tokens, unmatched)) {
+@@ -511,8 +528,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+             runtime_.reset_slot(slot_id);
+         }
+     } else if (match.checkpoint_slot >= 0) {
+-        runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
+-                           models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
++        restore_checkpoint(slot_id, match);
+     } else if (start_pos == 0) {
+         runtime_.reset_slot(slot_id);
+     }
+@@ -600,7 +616,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+     }
+     if (split_to_save == 0 && !active_req.req->prefill_notified &&
+         batch_spec_.branch_mode == models::BranchMode::checkpointed &&
+-        batch_spec_.checkpoint_slots > 0) {
++        kv_pool_.config().checkpoint_slots > 0) {
+         const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
+         const bool worth_implicit_split =
+             (aligned_end >= min_ckpt_tokens) &&
+@@ -662,7 +678,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+         active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
+     }
+ 
+-    if (split.split_to_save > 0 && batch_spec_.checkpoint_slots > 0) {
++    if (split.split_to_save > 0 && kv_pool_.config().checkpoint_slots > 0) {
+         const std::span<const int32_t> split_prefix(
+             active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
+         const auto ck = kv_pool_.attach_checkpoint(
+@@ -683,8 +699,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+             if (!superseded_by_new) park_evicted_checkpoint(*ck.evicted);
+         }
+         if (ck.checkpoint_slot >= 0) {
+-            runtime_.copy_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
+-                               models::SlotRef{active_req.slot_id, models::SlotKind::active});
++            const bool sealed = kv::is_sealed(runtime_.kv_format());
++            if (!sealed || ck.is_newly_attached) {
++                try {
++                    if (sealed) {
++                        const int end_page = split.split_to_save / kv_pool_.config().page_tokens;
++                        const std::vector<int32_t> pages = kv_pool_.slot_pages(active_req.slot_id);
++                        const auto tail = std::span<const int32_t>(pages).subspan(
++                            static_cast<std::size_t>(ck.shared_pages),
++                            static_cast<std::size_t>(end_page - ck.shared_pages));
++                        ops_.save_checkpoint_tail(ck.checkpoint_slot, tail);
++                    }
++                    runtime_.copy_slot(
++                        models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
++                        models::SlotRef{active_req.slot_id, models::SlotKind::active});
++                } catch (...) {
++                    if (sealed) kv_pool_.discard_sealed_checkpoint(ck.checkpoint_slot);
++                    throw;
++                }
++            }
+             active_req.highest_saved_split =
+                 std::max(active_req.highest_saved_split, split.split_to_save);
+         }
+diff --git a/src/engine/loop.h b/src/engine/loop.h
+index 1b4ae83..a48f424 100644
+--- a/src/engine/loop.h
++++ b/src/engine/loop.h
+@@ -45,6 +45,8 @@ struct LoopHostOps {
+     std::function<bool(uint64_t store_id, std::span<const int32_t> page_ids,
+                        std::optional<models::SlotRef> state_slot)>
+         restore_pages;
++    std::function<void(int32_t checkpoint_slot, std::span<const int32_t> pages)> save_checkpoint_tail;
++    std::function<void(int32_t checkpoint_slot, std::span<const int32_t> pages)> restore_checkpoint_tail;
+ };
+ 
+ struct LoopConfig {
+@@ -256,6 +258,7 @@ class Loop {
+     bool ensure_pages_for_step(std::span<const KvStepReserveRequest> reqs,
+                                std::vector<KvStepAllocation>& out_allocs);
+     void ensure_sealkv_private_page(ActiveReq& ar);
++    void restore_checkpoint(int32_t slot_id, const KvMatchResult& match);
+     void sync_slot_pages(int32_t slot_id);
+     void sync_slot_pages_trimmed(int32_t slot_id, int prev_pages);
+     void seal_and_sync(ActiveReq& ar, bool force_seal_tail = false);
+diff --git a/src/engine/loop_decode.cpp b/src/engine/loop_decode.cpp
+index 54bf52e..15131db 100644
+--- a/src/engine/loop_decode.cpp
++++ b/src/engine/loop_decode.cpp
+@@ -934,11 +934,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+         const KvMatchResult match =
+             kv_pool_.match_prefix(target->all_tokens, req->image_digests, req->tenant_ns);
+         const bool use_l1_match =
+-            !match.page_ids.empty() && match.reused_tokens > 0 &&
++            match.is_l1_hit() && match.reused_tokens > 0 &&
+             match.reused_tokens < static_cast<int>(target->all_tokens.size());
+         const KvMatchResult admit_match = use_l1_match ? match : KvMatchResult{};
+         const int32_t new_slot_id =
+-            kv_pool_.admit_slot(req->id, admit_match, 1, req->tenant_ns, old_slot_id);
++            kv_pool_.admit_slot(req->id, admit_match,
++                                1 + admit_match.private_prefix_pages(kv_pool_.config().page_tokens),
++                                req->tenant_ns, old_slot_id);
+         if (new_slot_id < 0) {
+             req->is_resumed = true;
+             {
+@@ -960,8 +962,7 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+         if (new_slot_id != old_slot_id) invalidate_pending_batch_draft_slot(new_slot_id);
+         const int start_pos_tokens = use_l1_match ? match.reused_tokens : 0;
+         if (use_l1_match && match.checkpoint_slot >= 0) {
+-            runtime_.copy_slot(models::SlotRef{new_slot_id, models::SlotKind::active},
+-                               models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
++            restore_checkpoint(new_slot_id, match);
+         } else if (start_pos_tokens == 0) {
+             runtime_.reset_slot(new_slot_id);
+         }
+diff --git a/src/engine/plan.cpp b/src/engine/plan.cpp
+index dd9b7a7..7f0ef9d 100644
+--- a/src/engine/plan.cpp
++++ b/src/engine/plan.cpp
+@@ -245,10 +245,22 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
+     return out;
+ }
+ 
++std::size_t sealed_checkpoint_tail_bytes(const models::BatchSpec& spec, kv::Format format) noexcept {
++    if (!kv::is_sealed(format) || spec.branch_mode != models::BranchMode::checkpointed ||
++        spec.page_tokens <= 0) {
++        return 0;
++    }
++    return static_cast<std::size_t>(math::ceil_div(kv::k_seal_eff_tail_tokens, spec.page_tokens)) *
++           spec.kv_page_bytes;
++}
++
+ PoolPlanResult init_runtime_pool(models::ModelRuntime& runtime, draft::Drafter* drafter,
+                                  const RuntimePoolOptions& opts) {
+     PoolPlanInput plan_in{};
+     plan_in.spec = runtime.batch_spec();
++    if (plan_in.spec.checkpoint_bytes > 0) {
++        plan_in.spec.checkpoint_bytes += sealed_checkpoint_tail_bytes(plan_in.spec, runtime.kv_format());
++    }
+     if (opts.plan_recommended_max_slots > 0) {
+         plan_in.spec.recommended_max_slots =
+             std::min(plan_in.spec.recommended_max_slots, opts.plan_recommended_max_slots);
+diff --git a/src/engine/plan.h b/src/engine/plan.h
+index 830698f..0b1b969 100644
+--- a/src/engine/plan.h
++++ b/src/engine/plan.h
+@@ -55,6 +55,8 @@ static_assert(std::is_trivially_copyable_v<RuntimePoolOptions>);
+ 
+ PoolPlanResult pool(const PoolPlanInput& in) noexcept;
+ 
++std::size_t sealed_checkpoint_tail_bytes(const models::BatchSpec& spec, kv::Format format) noexcept;
++
+ PoolPlanResult init_runtime_pool(models::ModelRuntime& runtime, draft::Drafter* drafter,
+                                  const RuntimePoolOptions& opts);
+ 
 diff --git a/src/engine/scheduler.cpp b/src/engine/scheduler.cpp
-index 6efac85efe1cad7a10e39d07439251e68cc0f2fd..56c659021c70cbcd26b9326b80cf84c3269fac49 100644
+index 6efac85..56c6590 100644
 --- a/src/engine/scheduler.cpp
 +++ b/src/engine/scheduler.cpp
 @@ -246,10 +246,10 @@ JobSnapshot Job::snapshot(bool is_active, Clock::time_point now) const {
@@ -785,7 +1453,7 @@ index 6efac85efe1cad7a10e39d07439251e68cc0f2fd..56c659021c70cbcd26b9326b80cf84c3
  
  void Scheduler::close() {
 diff --git a/src/engine/scheduler.h b/src/engine/scheduler.h
-index 88d771cad8c45ba0a1c738ed70a75dc082e46f38..72fa48f26df2da7bf7d74d4833d4568dd4029eba 100644
+index 88d771c..72fa48f 100644
 --- a/src/engine/scheduler.h
 +++ b/src/engine/scheduler.h
 @@ -63,6 +63,7 @@ struct JobSnapshot {
@@ -805,7 +1473,7 @@ index 88d771cad8c45ba0a1c738ed70a75dc082e46f38..72fa48f26df2da7bf7d74d4833d4568d
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index c4ffb0a294f791d60b5f3aaa478465c702875706..89ca42e9e7ec67ce9e1c16b6e0e1a781b7a43cd0 100644
+index c4ffb0a..89ca42e 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
 @@ -1380,6 +1380,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -828,7 +1496,7 @@ index c4ffb0a294f791d60b5f3aaa478465c702875706..89ca42e9e7ec67ce9e1c16b6e0e1a781
      cfg_ = load_config(dir);
      ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 35dabdb450647b08bdc1f0c73aa7ab32a8974de2..26227efd2a346303ca44f4ead58424670e869938 100644
+index 35dabdb..26227ef 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -579,8 +579,8 @@ class DFlash2 final : public draft::Drafter {
@@ -851,7 +1519,7 @@ index 35dabdb450647b08bdc1f0c73aa7ab32a8974de2..26227efd2a346303ca44f4ead5842467
      float tree_temp_ = 0.0f;
      float tree_depth_decay_ = 0.95f;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index 6e8a96e48e4484e5e12f82c3e77e81a2370fdf92..c40fc8efd38befc787ed705faf1d2c8b495d0979 100644
+index 6e8a96e..c40fc8e 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
 @@ -37,7 +37,7 @@ enum class ArchFamily : uint8_t {
@@ -873,7 +1541,7 @@ index 6e8a96e48e4484e5e12f82c3e77e81a2370fdf92..c40fc8efd38befc787ed705faf1d2c8b
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 3aab62d31bcc3cb304de7ca3975ab2b3ee90e6b0..f4393158a29aa333d4eac6e8391f8da3d49936bd 100644
+index 3aab62d..f439315 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -2751,6 +2751,9 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
@@ -887,7 +1555,7 @@ index 3aab62d31bcc3cb304de7ca3975ab2b3ee90e6b0..f4393158a29aa333d4eac6e8391f8da3
          if (replay.status == model::GraphReplay::fallback) emit_body();
          model::record_graph_result(metric, replay);
 diff --git a/src/models/qwen4/kernels/ops.cu b/src/models/qwen4/kernels/ops.cu
-index 210c5c774fb3fe57175b159249e5eea87e5b6861..509bb41a7fb937dc42907dd1970b71abbff0d4b7 100644
+index 210c5c7..509bb41 100644
 --- a/src/models/qwen4/kernels/ops.cu
 +++ b/src/models/qwen4/kernels/ops.cu
 @@ -1,3 +1,4 @@
@@ -944,7 +1612,7 @@ index 210c5c774fb3fe57175b159249e5eea87e5b6861..509bb41a7fb937dc42907dd1970b71ab
  
  constexpr int k_ple_uva_warps = 4;
 diff --git a/src/models/qwen4/kernels/slots.cu b/src/models/qwen4/kernels/slots.cu
-index 8ab818c69fc4c1fa47ea509b0cb1a07336792633..e325f839f0287fd680c2b1678493b0446f716ed2 100644
+index 8ab818c..e325f83 100644
 --- a/src/models/qwen4/kernels/slots.cu
 +++ b/src/models/qwen4/kernels/slots.cu
 @@ -1,3 +1,4 @@
@@ -998,7 +1666,7 @@ index 8ab818c69fc4c1fa47ea509b0cb1a07336792633..e325f839f0287fd680c2b1678493b044
  
  template <weights::Storage k_fmt>
 diff --git a/src/models/qwen4/ple.cpp b/src/models/qwen4/ple.cpp
-index e841751af7bc2005232cd17157f5a6eb63e0c35a..8590a62676b2f84c15e66f1ff3101c2967e7556c 100644
+index e841751..8590a62 100644
 --- a/src/models/qwen4/ple.cpp
 +++ b/src/models/qwen4/ple.cpp
 @@ -1,5 +1,6 @@
@@ -1068,7 +1736,7 @@ index e841751af7bc2005232cd17157f5a6eb63e0c35a..8590a62676b2f84c15e66f1ff3101c29
  std::size_t storage_row_bytes(weights::Storage storage, int cols) {
 diff --git a/src/models/qwen4/ple_hash.h b/src/models/qwen4/ple_hash.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a8784d1211b09680a94cb542d3e238a340775ae
+index 0000000..7a8784d
 --- /dev/null
 +++ b/src/models/qwen4/ple_hash.h
 @@ -0,0 +1,85 @@
@@ -1158,7 +1826,7 @@ index 0000000000000000000000000000000000000000..7a8784d1211b09680a94cb542d3e238a
 +
 +}  // namespace seppia::models::qwen4
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index 1b62f4aeff5562c6a6965fe1c0749009bee0a674..ca4f47f229b6f90dccea8ea92c6b4560bea88a28 100644
+index 1b62f4a..ca4f47f 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -106,7 +106,7 @@ const float* Qwen4Runtime::run_step(int m) {
@@ -1207,7 +1875,7 @@ index 1b62f4aeff5562c6a6965fe1c0749009bee0a674..ca4f47f229b6f90dccea8ea92c6b4560
  
          const int raw_round_len = accepted + 1;
 diff --git a/src/models/qwen4/state.cpp b/src/models/qwen4/state.cpp
-index 40e29b1b2e04b1e27005799248c49f790b8dba24..88c7f38aacc5153f31f8167ac64cd2d4a476ec24 100644
+index 40e29b1..88c7f38 100644
 --- a/src/models/qwen4/state.cpp
 +++ b/src/models/qwen4/state.cpp
 @@ -172,7 +172,8 @@ BatchSpec Qwen4Runtime::batch_spec() const noexcept {
@@ -1221,7 +1889,7 @@ index 40e29b1b2e04b1e27005799248c49f790b8dba24..88c7f38aacc5153f31f8167ac64cd2d4
  }
  
 diff --git a/src/serve/history.cpp b/src/serve/history.cpp
-index 43443891fcbd2890a6f8ff2807b6779fb0ee8933..427ca70ef3b759dd5f61b07ea5c1a7303abdbc0d 100644
+index 4344389..427ca70 100644
 --- a/src/serve/history.cpp
 +++ b/src/serve/history.cpp
 @@ -225,7 +225,8 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q,
@@ -1253,7 +1921,7 @@ index 43443891fcbd2890a6f8ff2807b6779fb0ee8933..427ca70ef3b759dd5f61b07ea5c1a730
           {{"prompt_tokens", safe_prompt},
            {"reused_tokens", safe_reused},
 diff --git a/src/tier/make.cpp b/src/tier/make.cpp
-index e2abfe132e5410933cba6eddac67fbcfc8dfc23e..51d5c4dc729369fe23a6d9e5f8b596b848ab5e98 100644
+index e2abfe1..51d5c4d 100644
 --- a/src/tier/make.cpp
 +++ b/src/tier/make.cpp
 @@ -211,6 +211,11 @@ std::unique_ptr<Store> make(const Settings& settings, const Fingerprint& fingerp
@@ -1268,8 +1936,211 @@ index e2abfe132e5410933cba6eddac67fbcfc8dfc23e..51d5c4dc729369fe23a6d9e5f8b596b8
  
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
+diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
+index fe50223..b6ac8e3 100644
+--- a/tests/cpu/engine_loop.cpp
++++ b/tests/cpu/engine_loop.cpp
+@@ -20,8 +20,9 @@ using namespace seppia;
+ 
+ class FakeBatchRuntime final : public models::ModelRuntime {
+   public:
+-    explicit FakeBatchRuntime(models::BatchSpec spec, int max_ctx = 4096)
+-        : spec_(spec), max_ctx_(max_ctx) {
++    explicit FakeBatchRuntime(models::BatchSpec spec, int max_ctx = 4096,
++                              kv::Format format = kv::Format::fp8)
++        : spec_(spec), max_ctx_(max_ctx), format_(format) {
+         cfg_ = ModelConfig::inkling2_mini();
+         cfg_.vocab_size = 1024;
+     }
+@@ -36,7 +37,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+     std::string_view family_name() const noexcept override { return "fake_batch"; }
+     int vocab_size() const noexcept override { return cfg_.vocab_size; }
+     int max_ctx_tokens() const noexcept override { return max_ctx_; }
+-    kv::Format kv_format() const noexcept override { return kv::Format::fp8; }
++    kv::Format kv_format() const noexcept override { return format_; }
+     bool has_vision() const noexcept override { return has_vision_override; }
+     image::GridSpec vision_grid() const noexcept override {
+         return has_vision_override ? image::GridSpec{.tile_px = 32} : image::GridSpec{};
+@@ -330,6 +331,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+     weights::Policy policy_{};
+     models::BatchSpec spec_{};
+     int max_ctx_ = 4096;
++    kv::Format format_;
+     draft::Drafter* drafter_ = nullptr;
+     std::array<int, 2> widths_{1, 4};
+     std::vector<SlotState> slot_state_;
+@@ -661,6 +663,64 @@ void test_loop_checkpoint_warm_and_clear_caches() {
+     SEPPIA_TEST_EQ(reused, 0);
+ }
+ 
++void test_loop_sealed_checkpoint_copies_tail_and_resumes() {
++    const models::BatchSpec spec{.branch_mode = models::BranchMode::checkpointed,
++                                 .page_tokens = 16,
++                                 .min_prefix_align_tokens = 16,
++                                 .max_slots = 2,
++                                 .max_kv_pages = 128,
++                                 .mapped_kv_pages = 128,
++                                 .checkpoint_slots = 2};
++    FakeBatchRuntime runtime(spec, 4096, kv::Format::seal4);
++    runtime.init_batch_pool({2, 128, 128, 2, 0});
++
++    std::vector<int32_t> starts;
++    runtime.on_prefill = [&](const models::PrefillRequest& req) {
++        starts.push_back(req.start_pos);
++    };
++
++    std::vector<int32_t> saved_pages;
++    std::vector<int32_t> restored_pages;
++    int saved_slot = -1;
++    int restored_slot = -1;
++    engine::LoopHostOps ops{};
++    ops.save_checkpoint_tail = [&](int32_t slot, std::span<const int32_t> pages) {
++        saved_slot = slot;
++        saved_pages.assign(pages.begin(), pages.end());
++    };
++    ops.restore_checkpoint_tail = [&](int32_t slot, std::span<const int32_t> pages) {
++        restored_slot = slot;
++        restored_pages.assign(pages.begin(), pages.end());
++    };
++    engine::Loop loop(runtime, nullptr, nullptr, {}, ops);
++
++    const std::vector<int32_t> tokens(1033, 15);
++    Prompt prompt{};
++    prompt.ids = tokens;
++    const auto generate = [&] {
++        return loop.generate(prompt, 1, Sampling{}, {},
++                             [](std::span<const int32_t>) { return true; });
++    };
++    const auto cold = generate();
++    SEPPIA_TEST_EQ(cold.reused_tokens, 0);
++    SEPPIA_TEST_CHECK((starts == std::vector<int32_t>{0, 1024}));
++    SEPPIA_TEST_EQ(saved_pages.size(), 15u);
++    SEPPIA_TEST_CHECK(saved_slot >= 0);
++
++    starts.clear();
++    const auto warm = generate();
++    SEPPIA_TEST_CHECK(warm.reuse == ReuseMode::checkpoint);
++    SEPPIA_TEST_EQ(warm.reused_tokens, 1024);
++    SEPPIA_TEST_CHECK((starts == std::vector<int32_t>{1024}));
++    SEPPIA_TEST_EQ(restored_slot, saved_slot);
++    SEPPIA_TEST_EQ(restored_pages.size(), 15u);
++    SEPPIA_TEST_EQ(runtime.copy_slot_calls, 2);
++    loop.kv_pool().verify_invariants();
++
++    loop.clear_caches();
++    SEPPIA_TEST_EQ(generate().reused_tokens, 0);
++}
++
+ models::BatchSpec make_qwen4_capability_spec() noexcept {
+     constexpr std::size_t k_kib = std::size_t{1} << 10;
+     constexpr std::size_t k_mib = std::size_t{1} << 20;
+@@ -2266,6 +2326,7 @@ int main() {
+         test_loop_concurrent_c8_and_spec_verify();
+         test_loop_slot_error_isolation_and_preemption();
+         test_loop_checkpoint_warm_and_clear_caches();
++        test_loop_sealed_checkpoint_copies_tail_and_resumes();
+         test_loop_sequential_shared_prefix_solo_and_paged_spec();
+         test_loop_dormant_constraint_and_idle_slot0_extend();
+         test_loop_3tier_warm_bg_park_force_park_and_restart();
+diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
+index f2c6d8a..afe0291 100644
+--- a/tests/cpu/models_kv_pool.cpp
++++ b/tests/cpu/models_kv_pool.cpp
+@@ -390,6 +390,84 @@ void test_leave_one_token_and_checkpointed_branch_mode() {
+     pool.verify_invariants();
+ }
+ 
++void test_sealed_checkpoint_reuses_only_immutable_pages() {
++    KvPool pool({.max_slots = 3,
++                 .reserved_max_pages = 128,
++                 .mapped_pages = 128,
++                 .checkpoint_slots = 3,
++                 .branch_mode = models::BranchMode::checkpointed,
++                 .isolation = tier::CacheIsolation::tenant,
++                 .kv_format = kv::Format::seal4});
++    constexpr uint64_t tenant = 21;
++    const std::vector<int32_t> tokens = make_tokens(1033);
++    const auto split = std::span<const int32_t>(tokens).first(1024);
++    const std::array images{tier::ImageDigest{.start_token = 900, .token_count = 16,
++                                              .sha256 = {1, 2, 3, 4}}};
++    const int32_t source = pool.admit_slot(1, {}, 64, tenant);
++    SEPPIA_TEST_CHECK(source >= 0);
++    SEPPIA_TEST_EQ(pool.seal_pages(source, split, images).newly_sealed_pages, 49);
++    const auto checkpoint = pool.attach_checkpoint(source, split, images);
++    SEPPIA_TEST_CHECK(checkpoint.is_newly_attached);
++    SEPPIA_TEST_EQ(checkpoint.shared_pages, 49);
++    SEPPIA_TEST_EQ(pool.attach_checkpoint(source, split, images).checkpoint_slot,
++                   checkpoint.checkpoint_slot);
++    const auto source_pages = pool.slot_pages(source);
++
++    const auto exact = pool.match_prefix(tokens, images, tenant);
++    SEPPIA_TEST_EQ(exact.reused_tokens, 1024);
++    SEPPIA_TEST_EQ(exact.checkpoint_slot, checkpoint.checkpoint_slot);
++    SEPPIA_TEST_EQ(exact.page_ids.size(), 49u);
++    SEPPIA_TEST_EQ(exact.private_prefix_pages(16), 15);
++    SEPPIA_TEST_EQ(pool.match_prefix(split, images, tenant).reused_tokens, 0);
++    SEPPIA_TEST_EQ(pool.match_prefix(tokens, images, tenant + 1).reused_tokens, 0);
++    auto other_image = images;
++    other_image[0].sha256[0] ^= 1;
++    SEPPIA_TEST_EQ(pool.match_prefix(tokens, other_image, tenant).reused_tokens, 0);
++    auto other_tokens = tokens;
++    other_tokens[1001] += 1;
++    SEPPIA_TEST_EQ(pool.match_prefix(other_tokens, images, tenant).reused_tokens, 0);
++
++    const int32_t a = pool.admit_slot(2, exact, 1 + exact.private_prefix_pages(16), tenant);
++    const int32_t b = pool.admit_slot(3, exact, 1 + exact.private_prefix_pages(16), tenant);
++    SEPPIA_TEST_CHECK(a >= 0 && b >= 0);
++    const auto a_pages = pool.slot_pages(a);
++    const auto b_pages = pool.slot_pages(b);
++    SEPPIA_TEST_EQ(a_pages.size(), 65u);
++    SEPPIA_TEST_EQ(b_pages.size(), 65u);
++    for (std::size_t i = 0; i < a_pages.size(); ++i) {
++        if (i < exact.page_ids.size()) {
++            SEPPIA_TEST_EQ(a_pages[i], source_pages[i]);
++            SEPPIA_TEST_EQ(b_pages[i], source_pages[i]);
++        } else {
++            SEPPIA_TEST_EQ(pool.page_refcount(a_pages[i]), 1);
++            SEPPIA_TEST_EQ(pool.page_refcount(b_pages[i]), 1);
++            SEPPIA_TEST_CHECK(a_pages[i] != b_pages[i]);
++        }
++    }
++    pool.release_slot(a);
++    pool.release_slot(b);
++    pool.release_slot(source);
++    pool.verify_invariants();
++
++    const int32_t short_slot = pool.admit_slot(4, {}, 4, tenant);
++    const auto short_split = split.first(64);
++    SEPPIA_TEST_EQ(pool.seal_pages(short_slot, short_split).newly_sealed_pages, 0);
++    const auto short_ck = pool.attach_checkpoint(short_slot, short_split);
++    SEPPIA_TEST_CHECK(short_ck.is_newly_attached);
++    pool.release_slot(short_slot);
++    const auto short_hit = pool.match_prefix(tokens, images, tenant);
++    SEPPIA_TEST_EQ(short_hit.reused_tokens, 1024);
++    const auto short_only = pool.match_prefix(std::span<const int32_t>(tokens).first(65), {}, tenant);
++    SEPPIA_TEST_CHECK(short_only.is_l1_hit() && short_only.page_ids.empty());
++    SEPPIA_TEST_EQ(short_only.reused_tokens, 64);
++    SEPPIA_TEST_EQ(short_only.private_prefix_pages(16), 4);
++
++    SEPPIA_TEST_EQ(pool.evict_cached_above(0), 49);
++    SEPPIA_TEST_EQ(pool.match_prefix(tokens, images, tenant).reused_tokens, 0);
++    SEPPIA_TEST_EQ(pool.stats().checkpoint_slots_used, 0);
++    pool.verify_invariants();
++}
++
+ void test_32k_radix_lookup_latency() {
+     KvPoolConfig cfg{};
+     cfg.page_tokens = 16;
+@@ -798,6 +876,7 @@ int main() {
+         test_two_image_identical_placeholder_isolation();
+         test_tenant_isolation_modes();
+         test_leave_one_token_and_checkpointed_branch_mode();
++        test_sealed_checkpoint_reuses_only_immutable_pages();
+         test_32k_radix_lookup_latency();
+         test_64_active_slots_and_preferred_slot();
+         test_min_heap_lowest_page_allocation_and_tail_trim();
 diff --git a/tests/cpu/models_qwen4.cpp b/tests/cpu/models_qwen4.cpp
-index 9b7bf5c0fb26c1354cea7fb90d1bd7e28fa27b21..b89b2daa12729f17ee937c90689a3646a4406abf 100644
+index 9b7bf5c..b89b2da 100644
 --- a/tests/cpu/models_qwen4.cpp
 +++ b/tests/cpu/models_qwen4.cpp
 @@ -503,6 +503,8 @@ void test_ple_direct_io_parity() {
@@ -1282,7 +2153,7 @@ index 9b7bf5c0fb26c1354cea7fb90d1bd7e28fa27b21..b89b2daa12729f17ee937c90689a3646
  
      {
 diff --git a/tests/cpu/serve_stats_http.cpp b/tests/cpu/serve_stats_http.cpp
-index ed5ed65462bdf827abdd21d684615fead6795b9b..dbf44affe585c246e90f1ac8ec3c2c4e7eaa6f0e 100644
+index ed5ed65..dbf44af 100644
 --- a/tests/cpu/serve_stats_http.cpp
 +++ b/tests/cpu/serve_stats_http.cpp
 @@ -4,6 +4,7 @@
@@ -1346,7 +2217,7 @@ index ed5ed65462bdf827abdd21d684615fead6795b9b..dbf44affe585c246e90f1ac8ec3c2c4e
          test_max_images_truncation();
 diff --git a/tests/orin/ple_hash_test.cu b/tests/orin/ple_hash_test.cu
 new file mode 100644
-index 0000000000000000000000000000000000000000..4082123eed9d708c80630b47cd759391fa7b95f9
+index 0000000..4082123
 --- /dev/null
 +++ b/tests/orin/ple_hash_test.cu
 @@ -0,0 +1,392 @@
