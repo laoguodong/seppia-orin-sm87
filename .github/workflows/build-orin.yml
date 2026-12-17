@@ -12,7 +12,11 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional tag name (e.g. v0.7.0-orin-sm87) if manually creating artifacts"
+        description: "Optional tag name (e.g. v0.7.0-orin3) to publish a GitHub Release"
+        required: false
+        default: ""
+      artifact_run_id:
+        description: "Optional successful CI run ID whose artifact to release without rebuilding"
         required: false
         default: ""
 
@@ -25,6 +29,7 @@ concurrency:
 
 jobs:
   preflight:
+    if: github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +42,10 @@ jobs:
 
   build-orin-sm87:
     needs: preflight
+    if: >-
+      !cancelled() &&
+      (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == '')
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout seppia-orin-sm87
@@ -88,26 +97,50 @@ jobs:
 
   publish-release:
     needs: build-orin-sm87
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04-arm
+    if: >-
+      !cancelled() &&
+      (
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+      ) &&
+      (
+        needs.build-orin-sm87.result == 'success' ||
+        (needs.build-orin-sm87.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != '')
+      )
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download build artifact
+      - name: Download build artifact (current run)
+        if: github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == ''
         uses: actions/download-artifact@v4
         with:
           name: seppia-orin-sm87-linux-aarch64
           path: dist
 
+      - name: Download build artifact (existing run)
+        if: github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: seppia-orin-sm87-linux-aarch64
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+
       - name: Verify downloaded release assets
         run: bash scripts/package-orin.sh verify dist
 
-      - name: Publish Release on tag push
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
           files: |
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
