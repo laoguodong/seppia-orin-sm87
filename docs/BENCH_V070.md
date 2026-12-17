@@ -167,3 +167,28 @@ Reorganized non-EXL3 Qwen4 draft shortlists from contiguous prefixes (`65,536 / 
 1. **`draft=int4` vs `int8` (`91ff267` `TREE`)**: `draft=int4` saved `0.3 ms/round` (`35.2 -> 34.9 ms`) and `148 MiB` heap+codebooks, but dropped `ZH_THINK` (`75.72 -> 66.75 tok/s`) and `MATH_NT` (`160.72 -> 153.98 tok/s`); default `draft=int8` remains strictly better overall.
 2. **`--ple-cache 512M` vs `256M` (`91ff267` `TREE`)**: `512M` showed no speed advantage on `LiberShift` (`ZH_NT 90.26 vs 90.62`, `ZH_THINK 75.46 vs 75.64`) while costing `256 MiB` RAM, so `256M` remains optimal.
 3. **Dual-graph runtime Tree<->Walk switching (`b7486f7`)**: Verified slower than single-graph `SEG_TREE` on `ZH_NT` (`83.50 vs 90.62`), `ZH_THINK` (`70.55 vs 75.72`), and `CODE_NT` (`105.58 vs 106.45`) while reducing `MemAvailable` by `~440–495 MiB`, confirming `13ea05e` single-graph pure `TREE_AUTO` as the best default.
+
+---
+
+## 10. `v0.7.0-orin3`: Layer-0 PLE Overlap, 6-Tier `qwen4_seg v2`, & Orin Bellman Calibration (`Heretic UD-IQ4_XS` + `UD-Q8_K_XL PLE`)
+
+Tested on live DRIVE Orin (`28.73 GiB`, `Swap = 0`, `Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-IQ4_XS` + `20.27 GiB UD-Q8_K_XL PLE` + `--ple-io direct --ple-cache 2048M --quant kv=seal4,vision=int4 --ctx 262144`, `DFlash2-Agent`):
+
+### 10A. Empirical Orin MoE Latency Curve (`T(m)` via `--drafter none` vs `--draft-tokens 1/3/5/6`)
+
+- Pure single-step decode (`m=1`, `--drafter none`): **`18.64–19.34 ms/tok`** (`51.2–53.4 tok/s`).
+- Minimal spec verify (`m=2`, `--draft-tokens 1`): **`26.55–27.96 ms/rnd`** (`c0_ratio = T(m=1)/T(m=2) ≈ 0.70` vs hardcoded `0.80`).
+- Marginal verify cost (`m=4 / 6 / 7`): **`29.48–31.19 ms` / `30.62–34.28 ms` / `30.32–37.49 ms`** (~`1.5–2.0 ms/tok` -> `step_cost_ratio ≈ 0.068` vs hardcoded `0.095`).
+- `draft=int4` (`DF2_DT6_INT4`) vs `draft=int8` (`DF2_DT6`): saved `60 MiB` codebook VRAM and lifted `CODE_NT` (`93.1 → 95.1 tok/s`), but lowered `ZH_NT` (`65.2 → 61.9`) and `ZH_THINK` (`84.9 → 81.6`); `draft=int8` kept as default.
+
+### 10B. Isolated Optimization 1+2+3 Attribution (`tok/s` | `ms/rnd` | `accept/rnd`)
+
+| Task (`temp=0` unless noted) | Orig Baseline (`tree` 7, `09:16`) | `0+0` (`-d 6`, `09:30`) | `+Opt2` (`qwen4_seg v2`, `09:31`) | `+Opt1+2` (`-d 6`, `09:32`) | **`Opt1+2+3` Default (`2b5a7ad`, `cost=0.068/0.70, tree=off`)** |
+|---|---:|---:|---:|---:|---:|
+| `ZH_NT` (256) | `61.2` (`38.2ms`, 1.34) | `54.7` (`35.89ms`, 0.96) | `65.9` (`30.24ms`, 0.99) | **`67.3`** (`29.60ms`, 0.99) | `64.6` (`30.35ms`, 0.96) *(0.095/0.80: `67.9`)* |
+| `ZH_THINK` (512) | `80.7` (`37.5ms`, 2.03) | `75.7` (`33.25ms`, 1.52) | `82.4` (`30.70ms`, 1.53) | `83.8` (`30.19ms`, 1.53) | **`89.5`** (`31.72ms`, 1.84) |
+| `CODE_NT` (256) | `89.9` (`38.9ms`, 2.51) | `94.4` (`31.40ms`, 1.97) | `95.0` (`31.20ms`, 1.97) | `97.2` (`30.49ms`, 1.97) | **`107.9`** (`31.92ms`, 2.45) |
+| `MATH_NT` (256) | `153.8` (`37.7ms`, 4.89) | `133.1` (`37.56ms`, 4.00) | `131.7` (`37.24ms`, 3.90) | `134.5` (`36.47ms`, 3.90) | **`152.8`** (`36.27ms`, 4.54; `T=0.6`: **`163.3`**) |
+| `ZH_AGENT` (JSON, stop) | `41.6` (`41.0ms`, 0.74) | `50.2` (`34.30ms`, 0.72) | `53.6` (`28.16ms`, 0.52) | **`54.7`** (`27.59ms`, 0.52) | `51.5` (`27.30ms`, 0.41; `c0=0.65`: `54.6`) |
+| `COPY_EDIT` (192) | `184.5` | `167.5` (`82.41ms`) | `167.1` (`82.60ms`) | `168.4` (`81.97ms`) | **`185.2`** (`74.50ms`, 13.20) |
+| `64K` / `199K` NIAH | — | — | — | — | **`66,407 tok`**: `1,766.7 tok/s` pref, PASS, `MemAvail 3,191 MiB`<br>**`199,203 tok`**: `1,737.5 tok/s` pref, PASS, **`MemAvail 2,750 MiB`**, 0 errors |
