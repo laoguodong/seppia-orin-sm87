@@ -872,20 +872,6 @@ index 6e8a96e48e4484e5e12f82c3e77e81a2370fdf92..c40fc8efd38befc787ed705faf1d2c8b
  
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
-diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 3aab62d31bcc3cb304de7ca3975ab2b3ee90e6b0..f4393158a29aa333d4eac6e8391f8da3d49936bd 100644
---- a/src/models/qwen4/forward.cpp
-+++ b/src/models/qwen4/forward.cpp
-@@ -2751,6 +2751,9 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
- 
-     model::GraphCaptureResult replay{};
-     if (allow_graph && graphs_enabled_) {
-+        SEPPIA_CHECK(!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr ||
-+                         state_->ple_active_slot == 0,
-+                     "qwen4: captured PLE step requires staging slot zero");
-         replay = model::capture_or_replay(step_graphs_, key, s, emit_body);
-         if (replay.status == model::GraphReplay::fallback) emit_body();
-         model::record_graph_result(metric, replay);
 diff --git a/src/models/qwen4/kernels/ops.cu b/src/models/qwen4/kernels/ops.cu
 index 210c5c774fb3fe57175b159249e5eea87e5b6861..509bb41a7fb937dc42907dd1970b71abbff0d4b7 100644
 --- a/src/models/qwen4/kernels/ops.cu
@@ -1157,55 +1143,6 @@ index 0000000000000000000000000000000000000000..7a8784d1211b09680a94cb542d3e238a
 +}
 +
 +}  // namespace seppia::models::qwen4
-diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index 1b62f4aeff5562c6a6965fe1c0749009bee0a674..ca4f47f229b6f90dccea8ea92c6b4560bea88a28 100644
---- a/src/models/qwen4/spec.cpp
-+++ b/src/models/qwen4/spec.cpp
-@@ -106,7 +106,7 @@ const float* Qwen4Runtime::run_step(int m) {
-         static_cast<uint8_t>(m), StepHeadKind::dense_logits, StepKind::linear_decode,
-         current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + m)),
-         1};
--    (void)run_step_graph(key, !state_->has_ple || ple_uva);
-+    (void)run_step_graph(key, true);
-     if (state_->has_ple && !ple_uva) {
-         state_->ple_consumed_event[0].record(stream_.get());
-         state_->ple_dev_in_use[0] = true;
-@@ -145,7 +145,7 @@ void Qwen4Runtime::run_greedy_step1() {
-         StepKind::linear_decode,
-         current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + 1)),
-         1};
--    (void)run_step_graph(key, !state_->has_ple || ple_uva);
-+    (void)run_step_graph(key, true);
-     if (!fast_greedy) {
-         nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
-                                   state_->decode_scratch.capacity_bytes(), stream_.get());
-@@ -577,7 +577,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
-                         current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
-                         1,
-                     };
--                    (void)run_step_graph(key, !state_->has_ple || ple_uva);
-+                    (void)run_step_graph(key, true);
-                     if (use_fast_greedy) {
-                         cuda::sync_download(stream_.get());
-                         state_->step_in_in_flight = false;
-@@ -689,7 +689,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
-                 paged_slot0, wants_sparse_qsa(round_pos + exec_rows), overlap_ctx_proj);
-             (void)run_step_graph(
-                 StepGraphKey{bucket_rows, head_kind, StepKind::solo_verify_only, step_flags, 1},
--                !state_->has_ple || ple_uva);
-+                true);
-             if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
-                 drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
-             }
-@@ -788,6 +788,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
-         for (int i = 0; i < accepted; ++i) {
-             committed[static_cast<std::size_t>(i)] = batch_tokens[static_cast<std::size_t>(i + 1)];
-         }
-+        SEPPIA_CHECK(next_tok >= 0 && next_tok < model_.vocab_size,
-+                     "qwen4: speculative verifier returned an invalid token");
-         committed[static_cast<std::size_t>(accepted)] = next_tok;
- 
-         const int raw_round_len = accepted + 1;
 diff --git a/src/serve/history.cpp b/src/serve/history.cpp
 index 43443891fcbd2890a6f8ff2807b6779fb0ee8933..427ca70ef3b759dd5f61b07ea5c1a7303abdbc0d 100644
 --- a/src/serve/history.cpp
