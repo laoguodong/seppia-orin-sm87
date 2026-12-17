@@ -739,10 +739,19 @@ index 9d37d20..c0fbec4 100644
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index e1146ee..f03bdab 100644
+index e1146ee..b481c60 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
-@@ -66,6 +66,8 @@ struct DraftView {
+@@ -40,6 +40,8 @@ constexpr std::size_t k_blas_ws_bytes = std::size_t{4} << 20;
+ constexpr float k_draft_temp_scale = 0.80f;
+ constexpr float k_default_step_cost_ratio = 0.095f;
+ constexpr float k_default_c0_ratio = 0.80f;
++constexpr float k_orin_step_cost_ratio = 0.068f;
++constexpr float k_orin_c0_ratio = 0.70f;
+ constexpr int k_min_selector_top_k = 16;
+ constexpr int k_suffix_t1_min_len = 8;
+ 
+@@ -66,6 +68,8 @@ struct DraftView {
      const __nv_bfloat16* embed_stage_dev = nullptr;
      const void* compact_q4_dev = nullptr;
      int compact_q4_prefix_vocab = 0;
@@ -751,7 +760,7 @@ index e1146ee..f03bdab 100644
      bool tree_mode = false;
  };
  
-@@ -413,7 +415,8 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
+@@ -413,7 +417,8 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
                  kernels::q4_lm_head_topk(pred_hidden.data, num_pred, hidden, v.compact_q4_dev,
                                           v.compact_q4_prefix_vocab, hw, v.valid_vocab, top_k,
                                           q8_qs.data, q8_d.data, stage_vals.data, stage_ids.data,
@@ -761,7 +770,7 @@ index e1146ee..f03bdab 100644
                  kernels::topk_merge(stage_vals.data, stage_ids.data, num_pred, n_blocks, top_k,
                                      cfg.output_multiplier, pre_cap, cand_ids.data,
                                      unary_logits.data, c.stream, hw.row_map);
-@@ -847,7 +850,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -847,7 +852,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
  
      void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                         int max_width) noexcept override {
@@ -770,7 +779,7 @@ index e1146ee..f03bdab 100644
          SuffixHybridMixin::set_tree_mode(enabled, tree_temp, depth_decay, max_width);
      }
  
-@@ -952,7 +955,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -952,7 +957,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
                          static_cast<std::size_t>(std::min(wide_k, inner_.max_tokens()))),
                      stream);
              }
@@ -779,7 +788,7 @@ index e1146ee..f03bdab 100644
              if (m.count > 0 && m.match_len >= 6) {
                  inner_.set_suffix_hint(
                      m.match_len,
-@@ -1001,7 +1004,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -1001,7 +1006,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
                          static_cast<std::size_t>(std::min(wide_k, inner_.max_tokens()))),
                      stream);
              }
@@ -788,7 +797,30 @@ index e1146ee..f03bdab 100644
              if (m.count > 0 && m.match_len >= 6) {
                  inner_.set_suffix_hint(
                      m.match_len,
-@@ -1477,6 +1480,9 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1152,6 +1157,22 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+                            : k_default_step_cost_ratio),
+       c0_ratio_(k_default_c0_ratio),
+       last_stream_(stream) {
++    const bool low_bw_orin =
++        (facts_.cc() == 87) ||
++        (facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps > 0 &&
++         facts_.mem_bw_gbps <= 256);
++    if (step_cost_ratio_ > 0.0f && low_bw_orin) {
++        step_cost_ratio_ = k_orin_step_cost_ratio;
++        c0_ratio_ = k_orin_c0_ratio;
++    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
++        step_cost_ratio_ = std::max(0.0f, *v);
++    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_C0_RATIO")) {
++        c0_ratio_ = std::clamp(*v, 0.0f, 1.0f);
++    }
++    allow_tree_mode_ = env::flag("SEPPIA_DFLASH2_TREE").value_or(!low_bw_orin);
++
+     const std::filesystem::path dir = resolve_dflash2_path(settings, model_path);
+     cfg_ = load_config(dir);
+     ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
+@@ -1477,6 +1498,9 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          fp = math::hash_combine(fp, static_cast<uint64_t>(pinned_tail_count_));
          fp = math::hash_combine(fp, static_cast<uint64_t>(k_exl3_shortlist_hot_strips));
          fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
@@ -798,7 +830,7 @@ index e1146ee..f03bdab 100644
      }
      fingerprint_hash_ = fp;
  
-@@ -1496,6 +1502,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1496,8 +1520,21 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          } else {
              exl3_note = ", exl3_strips=off";
          }
@@ -810,9 +842,18 @@ index e1146ee..f03bdab 100644
 +        }
 +        exl3_note += ", q4=" + std::to_string(compact_q4_vocab_) + ")";
      }
-     char msg[384];
+-    char msg[384];
++    {
++        char cost_buf[96];
++        std::snprintf(cost_buf, sizeof(cost_buf), ", cost=%.3f/%.2f, tree=%s",
++                      step_cost_ratio_, c0_ratio_, allow_tree_mode_ ? "on" : "off");
++        exl3_note += cost_buf;
++    }
++    char msg[512];
      std::snprintf(msg, sizeof(msg),
-@@ -1548,10 +1561,12 @@ void DFlash2::init_shortlist(Stream stream) {
+                   "dflash2: loaded %d layers, block=%d, ring=%d, format=%.*s, "
+                   "codebooks=%s(%.1f MiB), "
+@@ -1548,10 +1585,12 @@ void DFlash2::init_shortlist(Stream stream) {
      num_tiers_ = 0;
      active_tier_ = 0;
      exl3_strip_mode_ = false;
@@ -825,7 +866,7 @@ index e1146ee..f03bdab 100644
  
      if (shared_.unembed.format == weights::DenseFormat::exl3) {
          total_strips_ = std::min(shared_.unembed.rows / 128, (valid_vocab_ + 127) / 128);
-@@ -1626,7 +1641,7 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1626,7 +1665,7 @@ void DFlash2::init_shortlist(Stream stream) {
                  host_init[off + static_cast<std::size_t>(st.prefix_strips + i)] =
                      pinned_tail_begin_ + i;
              }
@@ -834,7 +875,7 @@ index e1146ee..f03bdab 100644
              for (int s = 0; s < k_exl3_shortlist_hot_strips; ++s) {
                  const int32_t sid = st.prefix_strips + s;
                  host_init[off + static_cast<std::size_t>(st.hot_offset + s)] = sid;
-@@ -1654,15 +1669,116 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1654,15 +1693,116 @@ void DFlash2::init_shortlist(Stream stream) {
          return;
      }
  
@@ -958,7 +999,7 @@ index e1146ee..f03bdab 100644
          }
      }
      tiers_[static_cast<std::size_t>(num_tiers_)] = ShortlistTier{valid_vocab_, valid_vocab_, nullptr, 0};
-@@ -1684,36 +1800,52 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1684,36 +1824,52 @@ void DFlash2::init_shortlist(Stream stream) {
      std::vector<int32_t> host_init(map_elems);
      std::size_t off = 0;
      for (int t = 0; t < pruned_tiers; ++t) {
@@ -1026,7 +1067,7 @@ index e1146ee..f03bdab 100644
          }
      }
      cuda::sync_setup(stream);
-@@ -1741,18 +1873,19 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -1741,18 +1897,19 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
          }
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -1049,7 +1090,7 @@ index e1146ee..f03bdab 100644
                      }
                      hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(cur)] = key;
                      hot_mask_[static_cast<std::size_t>(key)] |= bit;
-@@ -1770,10 +1903,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -1770,10 +1927,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
  
      int chosen = 0;
      if (obs_count_ >= 16) {
@@ -1065,7 +1106,7 @@ index e1146ee..f03bdab 100644
          }
      }
      active_tier_ = chosen;
-@@ -1837,9 +1973,12 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode) const {
+@@ -1837,9 +1997,12 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode) const {
      dv.params = params_dev_;
      dv.embed_stage_dev = embed_stage_dev_;
      if (compact_q4_buf_.data() != nullptr && st.hot_offset > 0 &&
@@ -1079,7 +1120,16 @@ index e1146ee..f03bdab 100644
      }
      dv.tree_mode = tree_mode;
      run_draft_graph(dv, c);
-@@ -2006,9 +2145,9 @@ void DFlash2::rebuild_hot_mask() noexcept {
+@@ -1893,7 +2056,7 @@ void DFlash2::ensure_graph(Stream stream) {
+         });
+         draft_graphs_[static_cast<std::size_t>(t)].instantiate(stream);
+     }
+-    if (supports_tree_mode()) ensure_tree_graph(stream);
++    if (allow_tree_mode_ && supports_tree_mode()) ensure_tree_graph(stream);
+     CUDA_CHECK(cudaMemsetAsync(kv_ring_base_, 0, kv_ring_bytes_, stream));
+     CUDA_CHECK(cudaMemsetAsync(params_dev_, 0, sizeof(DeviceParams), stream));
+     cuda::sync_setup(stream);
+@@ -2006,9 +2169,9 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
@@ -1091,7 +1141,7 @@ index e1146ee..f03bdab 100644
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
          for (int s = 0; s < hot_slots; ++s) {
              const int32_t id = ring[static_cast<std::size_t>(s)];
-@@ -2034,7 +2173,8 @@ void DFlash2::reset(Stream stream) {
+@@ -2034,7 +2197,8 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -1101,8 +1151,17 @@ index e1146ee..f03bdab 100644
              for (int s = 0; s < hot_slots; ++s) {
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
+@@ -2175,7 +2339,7 @@ void DFlash2::set_sampling(int32_t top_k, float top_p) noexcept {
+ 
+ void DFlash2::set_tree_mode(bool enabled, float tree_temp, float depth_decay,
+                             int max_width) noexcept {
+-    tree_mode_ = enabled && supports_tree_mode();
++    tree_mode_ = enabled && allow_tree_mode_ && supports_tree_mode();
+     tree_temp_ = tree_temp;
+     tree_depth_decay_ = depth_decay;
+     tree_max_width_ = max_width;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index e1826dc..1aeaf89 100644
+index e1826dc..5b3e9fd 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -41,7 +41,7 @@ inline constexpr int k_shortlist_tier0 = 65536;
@@ -1156,6 +1215,14 @@ index e1826dc..1aeaf89 100644
      std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring_{};
      std::array<int, k_max_shortlist_tiers - 1> hot_cursor_{};
      std::array<uint32_t, k_max_shortlist_tiers - 1> hot_gen_{};
+@@ -489,6 +495,7 @@ class DFlash2 final : public draft::Drafter {
+     bool graph_ready_ = false;
+     bool tree_graph_ready_ = false;
+ 
++    bool allow_tree_mode_ = true;
+     bool tree_mode_ = false;
+     float tree_temp_ = 0.0f;
+     float tree_depth_decay_ = 0.95f;
 diff --git a/src/models/common/dflash2_kernels.cu b/src/models/common/dflash2_kernels.cu
 index d2a7097..d296030 100644
 --- a/src/models/common/dflash2_kernels.cu
