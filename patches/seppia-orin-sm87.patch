@@ -739,10 +739,29 @@ index 9d37d20..c0fbec4 100644
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index e1146ee..5e5b40d 100644
+index e1146ee..f03bdab 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
-@@ -847,7 +847,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -66,6 +66,8 @@ struct DraftView {
+     const __nv_bfloat16* embed_stage_dev = nullptr;
+     const void* compact_q4_dev = nullptr;
+     int compact_q4_prefix_vocab = 0;
++    int compact_q4_skip_at_tile = 0;
++    int compact_q4_skip_delta_tiles = 0;
+     bool tree_mode = false;
+ };
+ 
+@@ -413,7 +415,8 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
+                 kernels::q4_lm_head_topk(pred_hidden.data, num_pred, hidden, v.compact_q4_dev,
+                                          v.compact_q4_prefix_vocab, hw, v.valid_vocab, top_k,
+                                          q8_qs.data, q8_d.data, stage_vals.data, stage_ids.data,
+-                                         c.stream);
++                                         c.stream, v.compact_q4_skip_at_tile,
++                                         v.compact_q4_skip_delta_tiles);
+                 kernels::topk_merge(stage_vals.data, stage_ids.data, num_pred, n_blocks, top_k,
+                                     cfg.output_multiplier, pre_cap, cand_ids.data,
+                                     unary_logits.data, c.stream, hw.row_map);
+@@ -847,7 +850,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
  
      void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                         int max_width) noexcept override {
@@ -751,7 +770,7 @@ index e1146ee..5e5b40d 100644
          SuffixHybridMixin::set_tree_mode(enabled, tree_temp, depth_decay, max_width);
      }
  
-@@ -952,7 +952,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -952,7 +955,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
                          static_cast<std::size_t>(std::min(wide_k, inner_.max_tokens()))),
                      stream);
              }
@@ -760,7 +779,7 @@ index e1146ee..5e5b40d 100644
              if (m.count > 0 && m.match_len >= 6) {
                  inner_.set_suffix_hint(
                      m.match_len,
-@@ -1001,7 +1001,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -1001,7 +1004,7 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
                          static_cast<std::size_t>(std::min(wide_k, inner_.max_tokens()))),
                      stream);
              }
@@ -769,17 +788,17 @@ index e1146ee..5e5b40d 100644
              if (m.count > 0 && m.match_len >= 6) {
                  inner_.set_suffix_hint(
                      m.match_len,
-@@ -1477,6 +1477,9 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1477,6 +1480,9 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          fp = math::hash_combine(fp, static_cast<uint64_t>(pinned_tail_count_));
          fp = math::hash_combine(fp, static_cast<uint64_t>(k_exl3_shortlist_hot_strips));
          fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
 +    } else if (segmented_shortlist_) {
-+        fp = math::hash_combine(fp, math::fnv1a64("shortlist.qwen4_seg.v1"));
++        fp = math::hash_combine(fp, math::fnv1a64("shortlist.qwen4_seg.v2"));
 +        fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
      }
      fingerprint_hash_ = fp;
  
-@@ -1496,6 +1499,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1496,6 +1502,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          } else {
              exl3_note = ", exl3_strips=off";
          }
@@ -793,7 +812,7 @@ index e1146ee..5e5b40d 100644
      }
      char msg[384];
      std::snprintf(msg, sizeof(msg),
-@@ -1548,10 +1558,12 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1548,10 +1561,12 @@ void DFlash2::init_shortlist(Stream stream) {
      num_tiers_ = 0;
      active_tier_ = 0;
      exl3_strip_mode_ = false;
@@ -806,7 +825,16 @@ index e1146ee..5e5b40d 100644
  
      if (shared_.unembed.format == weights::DenseFormat::exl3) {
          total_strips_ = std::min(shared_.unembed.rows / 128, (valid_vocab_ + 127) / 128);
-@@ -1654,15 +1666,74 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1626,7 +1641,7 @@ void DFlash2::init_shortlist(Stream stream) {
+                 host_init[off + static_cast<std::size_t>(st.prefix_strips + i)] =
+                     pinned_tail_begin_ + i;
+             }
+-            const uint8_t bit = static_cast<uint8_t>(1u << t);
++            const uint16_t bit = static_cast<uint16_t>(1u << t);
+             for (int s = 0; s < k_exl3_shortlist_hot_strips; ++s) {
+                 const int32_t sid = st.prefix_strips + s;
+                 host_init[off + static_cast<std::size_t>(st.hot_offset + s)] = sid;
+@@ -1654,15 +1669,116 @@ void DFlash2::init_shortlist(Stream stream) {
          return;
      }
  
@@ -819,12 +847,19 @@ index e1146ee..5e5b40d 100644
 +    struct TierPlan {
 +        int hot_offset = 0;
 +        int hot_init_base = 0;
-+        std::array<VocabSpan, 3> spans{};
++        int q4_skip_at_tile = 0;
++        int q4_skip_delta_tiles = 0;
++        int q4_required_vocab = 0;
++        std::array<VocabSpan, 6> spans{};
 +        int span_count = 0;
 +    };
 +
-+    // Segmented shortlist for Qwen4 248K vocab: keep hot EN/code, special tail,
-+    // and CJK BPE blocks packed in compact_q4 without crossing [65536, 95712).
++    // Multi-specialization Qwen4 248K segmented shortlist:
++    // compact_q4 packs S0=[0,32K)+tail(512), S1=[95712,121344) (core CJK),
++    // S2=[32K,64K) (ext EN/code), S3=[64K,95712) (tech EN), S4=[121344,148352) (full CJK).
++    // Cost-ordered tiers let math (~34K), pure ZH (~59K), EN/code (~67K), mixed (~92K),
++    // tech code+ZH (~122K), and full CJK (~149K) all stay inside Q4 without Q6_K spills.
++    constexpr int k_q4_seg_en_core_end = 32768;
 +    constexpr int k_q4_seg_en_end = 65536;
 +    constexpr int k_q4_seg_cjk_beg = 95712;       // 16-row aligned; includes '的' (95726)
 +    constexpr int k_q4_seg_cjk_core_end = 121344; // 16-row aligned; core high-freq CJK
@@ -845,30 +880,63 @@ index e1146ee..5e5b40d 100644
 +    if (use_qwen4_segments) {
 +        const int tail_beg = valid_vocab_ - k_q4_seg_tail_len;
 +        const int tail_len = k_q4_seg_tail_len;
-+        const int cjk_core_len = k_q4_seg_cjk_core_end - k_q4_seg_cjk_beg;
-+        const int cjk_full_len = k_q4_seg_cjk_full_end - k_q4_seg_cjk_beg;
++        const int s0_len = k_q4_seg_en_core_end + tail_len;                 // 33,280 (2,080 tiles)
++        const int cjk_core_len = k_q4_seg_cjk_core_end - k_q4_seg_cjk_beg; // 25,632 (1,602 tiles)
++        const int en_ext_len = k_q4_seg_en_end - k_q4_seg_en_core_end;     // 32,768 (2,048 tiles)
++        const int tech_en_len = k_q4_seg_cjk_beg - k_q4_seg_en_end;        // 30,176 (1,886 tiles)
++        const int cjk_rare_len = k_q4_seg_cjk_full_end - k_q4_seg_cjk_core_end; // 27,008 (1,688 tiles)
 +
-+        plans[0] = TierPlan{k_q4_seg_en_end + tail_len,
++        const VocabSpan s_en0{0, k_q4_seg_en_core_end};
++        const VocabSpan s_tail{tail_beg, valid_vocab_};
++        const VocabSpan s_cjk1{k_q4_seg_cjk_beg, k_q4_seg_cjk_core_end};
++        const VocabSpan s_en2{k_q4_seg_en_core_end, k_q4_seg_en_end};
++        const VocabSpan s_tech3{k_q4_seg_en_end, k_q4_seg_cjk_beg};
++        const VocabSpan s_cjk4{k_q4_seg_cjk_core_end, k_q4_seg_cjk_full_end};
++
++        const int t0_off = s0_len;                                // 33,280
++        const int t1_off = t0_off + cjk_core_len;                 // 58,912
++        const int t2_off = t0_off + en_ext_len;                   // 66,048
++        const int t3_off = t1_off + en_ext_len;                   // 91,680
++        const int t4_off = t3_off + tech_en_len;                  // 121,856
++        const int t5_off = t4_off + cjk_rare_len;                 // 148,864
++
++        // T0 (~34K): S0 (math / simple EN)
++        plans[0] = TierPlan{t0_off, k_q4_seg_en_core_end, 0, 0, t0_off, {s_en0, s_tail}, 2};
++        // T1 (~59K): S0 + S1 (pure Chinese)
++        plans[1] =
++            TierPlan{t1_off, k_q4_seg_cjk_core_end, 0, 0, t1_off, {s_en0, s_tail, s_cjk1}, 3};
++        // T2 (~67K): S0 + S2 (general EN/code, skips packed S1 via 1-gap tile offset)
++        plans[2] = TierPlan{t2_off,
 +                            k_q4_seg_en_end,
-+                            {VocabSpan{0, k_q4_seg_en_end}, VocabSpan{tail_beg, valid_vocab_}, {}},
-+                            2};
-+        plans[1] = TierPlan{k_q4_seg_en_end + tail_len + cjk_core_len,
-+                            k_q4_seg_cjk_core_end,
-+                            {VocabSpan{0, k_q4_seg_en_end}, VocabSpan{tail_beg, valid_vocab_},
-+                             VocabSpan{k_q4_seg_cjk_beg, k_q4_seg_cjk_core_end}},
++                            t0_off >> 4,
++                            cjk_core_len >> 4,
++                            t3_off,
++                            {s_en0, s_tail, s_en2},
 +                            3};
-+        plans[2] = TierPlan{k_q4_seg_en_end + tail_len + cjk_full_len,
-+                            k_q4_seg_en_end,
-+                            {VocabSpan{0, k_q4_seg_en_end}, VocabSpan{tail_beg, valid_vocab_},
-+                             VocabSpan{k_q4_seg_cjk_beg, k_q4_seg_cjk_full_end}},
-+                            3};
-+        num_tiers_ = 3;
-+        for (int t = 0; t < 3; ++t) {
-+            const int tv = plans[static_cast<std::size_t>(t)].hot_offset + k_shortlist_hot_slots;
++        // T3 (~92K): S0 + S1 + S2 (mixed EN + core Chinese)
++        plans[3] = TierPlan{
++            t3_off, k_q4_seg_en_end, 0, 0, t3_off, {s_en0, s_tail, s_cjk1, s_en2}, 4};
++        // T4 (~122K): S0 + S1 + S2 + S3 (tech EN/markdown/code + core Chinese)
++        plans[4] = TierPlan{
++            t4_off, k_q4_seg_cjk_core_end, 0, 0, t4_off, {s_en0, s_tail, s_cjk1, s_en2, s_tech3},
++            5};
++        // T5 (~149K): S0 + S1 + S2 + S3 + S4 (full CJK + tech EN)
++        plans[5] = TierPlan{t5_off,
++                            k_q4_seg_cjk_full_end,
++                            0,
++                            0,
++                            t5_off,
++                            {s_en0, s_tail, s_cjk1, s_en2, s_tech3, s_cjk4},
++                            6};
++
++        num_tiers_ = 6;
++        for (int t = 0; t < 6; ++t) {
++            const TierPlan& pl = plans[static_cast<std::size_t>(t)];
++            const int tv = pl.hot_offset + k_shortlist_hot_slots;
 +            tiers_[static_cast<std::size_t>(t)] =
-+                ShortlistTier{tv, plans[static_cast<std::size_t>(t)].hot_offset, nullptr, 0};
-+            hot_init_base_[static_cast<std::size_t>(t)] =
-+                plans[static_cast<std::size_t>(t)].hot_init_base;
++                ShortlistTier{tv, pl.hot_offset, nullptr, 0, 0, 0, nullptr,
++                              pl.q4_skip_at_tile, pl.q4_skip_delta_tiles, pl.q4_required_vocab};
++            hot_init_base_[static_cast<std::size_t>(t)] = pl.hot_init_base;
              map_elems += static_cast<std::size_t>(tv);
 -            ++num_tiers_;
 +        }
@@ -879,8 +947,10 @@ index e1146ee..5e5b40d 100644
 +            if (tv < valid_vocab_ - 4096 && num_tiers_ < k_max_shortlist_tiers - 1) {
 +                const int hot_off = tv - k_shortlist_hot_slots;
 +                const auto tu = static_cast<std::size_t>(num_tiers_);
-+                tiers_[tu] = ShortlistTier{tv, hot_off, nullptr, 0};
-+                plans[tu] = TierPlan{hot_off, hot_off, {VocabSpan{0, hot_off}, {}, {}}, 1};
++                tiers_[tu] =
++                    ShortlistTier{tv, hot_off, nullptr, 0, 0, 0, nullptr, 0, 0, hot_off};
++                plans[tu] =
++                    TierPlan{hot_off, hot_off, 0, 0, hot_off, {VocabSpan{0, hot_off}}, 1};
 +                hot_init_base_[tu] = hot_off;
 +                map_elems += static_cast<std::size_t>(tv);
 +                ++num_tiers_;
@@ -888,7 +958,7 @@ index e1146ee..5e5b40d 100644
          }
      }
      tiers_[static_cast<std::size_t>(num_tiers_)] = ShortlistTier{valid_vocab_, valid_vocab_, nullptr, 0};
-@@ -1684,36 +1755,51 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1684,36 +1800,52 @@ void DFlash2::init_shortlist(Stream stream) {
      std::vector<int32_t> host_init(map_elems);
      std::size_t off = 0;
      for (int t = 0; t < pruned_tiers; ++t) {
@@ -899,7 +969,7 @@ index e1146ee..5e5b40d 100644
          st.row_map_dev = shortlist_map_dev_ + off;
 -        for (int i = 0; i < st.vocab; ++i) {
 -            host_init[off + static_cast<std::size_t>(i)] = i;
-+        const uint8_t static_bit = static_cast<uint8_t>(16u << t);
++        const uint16_t static_bit = static_cast<uint16_t>(256u << t);
 +        int write_idx = 0;
 +        for (int si = 0; si < plan.span_count; ++si) {
 +            const VocabSpan& sp = plan.spans[static_cast<std::size_t>(si)];
@@ -908,7 +978,8 @@ index e1146ee..5e5b40d 100644
 +                hot_mask_[static_cast<std::size_t>(phys)] |= static_bit;
 +            }
          }
-         const uint8_t bit = static_cast<uint8_t>(1u << t);
+-        const uint8_t bit = static_cast<uint8_t>(1u << t);
++        const uint16_t bit = static_cast<uint16_t>(1u << t);
          for (int s = 0; s < k_shortlist_hot_slots; ++s) {
 -            const int32_t tok = st.hot_offset + s;
 -            hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = tok;
@@ -939,9 +1010,10 @@ index e1146ee..5e5b40d 100644
 -                                            stream);
 -            compact_q4_vocab_ = target_vocab;
 +        const int max_q4_tier =
-+            use_qwen4_segments ? std::min(2, num_tiers_ - 2) : std::min(1, num_tiers_ - 2);
++            use_qwen4_segments ? (num_tiers_ - 2) : std::min(1, num_tiers_ - 2);
 +        for (int qt = max_q4_tier; qt >= 0; --qt) {
 +            const ShortlistTier& qst = tiers_[static_cast<std::size_t>(qt)];
++            if (use_qwen4_segments && qst.q4_skip_delta_tiles > 0) continue;
 +            const std::size_t q4_bytes = q4_lm_head_bytes(qst.hot_offset, shared_.unembed.cols);
 +            if (q4_bytes > 0 && free_bytes >= q4_bytes + k_q4_headroom_bytes) {
 +                compact_q4_buf_ = cuda::DeviceBuffer(q4_bytes);
@@ -954,28 +1026,72 @@ index e1146ee..5e5b40d 100644
          }
      }
      cuda::sync_setup(stream);
-@@ -1741,9 +1827,10 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -1741,18 +1873,19 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
          }
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
-+            const uint8_t static_bit = static_cast<uint8_t>(16u << t);
++            const uint16_t static_bit = static_cast<uint16_t>(256u << t);
              bool covered = exl3_strip_mode_
                                 ? ((key < st.prefix_strips) || (key >= pinned_tail_begin_))
 -                               : (key < st.hot_offset);
 +                               : ((hot_mask_[static_cast<std::size_t>(key)] & static_bit) != 0u);
              if (!covered) {
-                 const uint8_t bit = static_cast<uint8_t>(1u << t);
+-                const uint8_t bit = static_cast<uint8_t>(1u << t);
++                const uint16_t bit = static_cast<uint16_t>(1u << t);
                  covered = (hot_mask_[static_cast<std::size_t>(key)] & bit) != 0u;
-@@ -2006,7 +2093,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
+                 if (!covered) {
+                     const int cur = hot_cursor_[static_cast<std::size_t>(t)];
+                     const int32_t evicted =
+                         hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(cur)];
+                     if (evicted >= 0 && evicted < key_limit) {
+-                        hot_mask_[static_cast<std::size_t>(evicted)] &= static_cast<uint8_t>(~bit);
++                        hot_mask_[static_cast<std::size_t>(evicted)] &= static_cast<uint16_t>(~bit);
+                     }
+                     hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(cur)] = key;
+                     hot_mask_[static_cast<std::size_t>(key)] |= bit;
+@@ -1770,10 +1903,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+ 
+     int chosen = 0;
+     if (obs_count_ >= 16) {
++        chosen = pruned_tiers;
+         for (int t = 0; t < pruned_tiers; ++t) {
+             const int misses = std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
+-            if (misses * 16 > obs_count_) chosen = t + 1;
+-            else break;
++            if (misses * 16 <= obs_count_) {
++                chosen = t;
++                break;
++            }
+         }
+     }
+     active_tier_ = chosen;
+@@ -1837,9 +1973,12 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode) const {
+     dv.params = params_dev_;
+     dv.embed_stage_dev = embed_stage_dev_;
+     if (compact_q4_buf_.data() != nullptr && st.hot_offset > 0 &&
+-        st.hot_offset <= compact_q4_vocab_ && st.row_map_dev != nullptr) {
++        st.q4_required_vocab > 0 && st.q4_required_vocab <= compact_q4_vocab_ &&
++        st.row_map_dev != nullptr) {
+         dv.compact_q4_dev = compact_q4_buf_.data();
+         dv.compact_q4_prefix_vocab = st.hot_offset;
++        dv.compact_q4_skip_at_tile = st.q4_skip_at_tile;
++        dv.compact_q4_skip_delta_tiles = st.q4_skip_delta_tiles;
+     }
+     dv.tree_mode = tree_mode;
+     run_draft_graph(dv, c);
+@@ -2006,9 +2145,9 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
 -    std::fill(hot_mask_.begin(), hot_mask_.end(), uint8_t{0});
-+    for (uint8_t& b : hot_mask_) b &= uint8_t{0xF0};
++    for (uint16_t& b : hot_mask_) b &= uint16_t{0xFF00u};
      for (int t = 0; t < pruned_tiers; ++t) {
-         const uint8_t bit = static_cast<uint8_t>(1u << t);
+-        const uint8_t bit = static_cast<uint8_t>(1u << t);
++        const uint16_t bit = static_cast<uint16_t>(1u << t);
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
-@@ -2034,7 +2121,8 @@ void DFlash2::reset(Stream stream) {
+         for (int s = 0; s < hot_slots; ++s) {
+             const int32_t id = ring[static_cast<std::size_t>(s)];
+@@ -2034,7 +2173,8 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -986,10 +1102,19 @@ index e1146ee..5e5b40d 100644
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index e1826dc..94f0e57 100644
+index e1826dc..1aeaf89 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
-@@ -248,7 +248,7 @@ void q6k_lm_head_topk(const __nv_bfloat16* x, int m, int k, const weights::Dense
+@@ -41,7 +41,7 @@ inline constexpr int k_shortlist_tier0 = 65536;
+ inline constexpr int k_shortlist_tier1 = 98304;
+ inline constexpr int k_shortlist_tier2 = 151552;
+ inline constexpr int k_shortlist_hot_slots = 512;
+-inline constexpr int k_max_shortlist_tiers = 4;
++inline constexpr int k_max_shortlist_tiers = 7;
+ inline constexpr int k_exl3_shortlist_hot_strips = 64;
+ inline constexpr int k_exl3_shortlist_tail_strips = 4;
+ inline constexpr int k_exl3_shortlist_tier0_strips = 324;
+@@ -248,11 +248,12 @@ void q6k_lm_head_topk(const __nv_bfloat16* x, int m, int k, const weights::Dense
                        float* stage_vals, int32_t* stage_ids, Stream stream);
  
  void repack_q6k_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles,
@@ -998,7 +1123,23 @@ index e1826dc..94f0e57 100644
  
  void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
                       const weights::Dense& hot_q6k_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
-@@ -453,6 +453,7 @@ class DFlash2 final : public draft::Drafter {
+-                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream);
++                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream,
++                     int skip_at_tile = 0, int skip_delta_tiles = 0);
+ 
+ void grouped_conv_add_norm(const __nv_bfloat16* x, const __nv_bfloat16* delta,
+                            const __nv_bfloat16* base, const __nv_bfloat16* norm_w,
+@@ -392,6 +393,9 @@ class DFlash2 final : public draft::Drafter {
+         int prefix_strips = 0;
+         int map_strips = 0;
+         int32_t* strip_map_dev = nullptr;
++        int q4_skip_at_tile = 0;
++        int q4_skip_delta_tiles = 0;
++        int q4_required_vocab = 0;
+     };
+ 
+     void init_shortlist(Stream stream);
+@@ -453,13 +457,15 @@ class DFlash2 final : public draft::Drafter {
      int num_tiers_ = 0;
      int active_tier_ = 0;
      bool exl3_strip_mode_ = false;
@@ -1006,16 +1147,17 @@ index e1826dc..94f0e57 100644
      int total_strips_ = 0;
      int pinned_tail_begin_ = 0;
      int pinned_tail_count_ = 0;
-@@ -460,6 +461,7 @@ class DFlash2 final : public draft::Drafter {
+     int shortlist_pin_phase_ = 0;
      int32_t* shortlist_map_dev_ = nullptr;
      cuda::PinnedHost shortlist_hot_pinned_{};
-     std::vector<uint8_t> hot_mask_;
+-    std::vector<uint8_t> hot_mask_;
++    std::vector<uint16_t> hot_mask_;
 +    std::array<int32_t, k_max_shortlist_tiers - 1> hot_init_base_{};
      std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring_{};
      std::array<int, k_max_shortlist_tiers - 1> hot_cursor_{};
      std::array<uint32_t, k_max_shortlist_tiers - 1> hot_gen_{};
 diff --git a/src/models/common/dflash2_kernels.cu b/src/models/common/dflash2_kernels.cu
-index d2a7097..14dde6e 100644
+index d2a7097..d296030 100644
 --- a/src/models/common/dflash2_kernels.cu
 +++ b/src/models/common/dflash2_kernels.cu
 @@ -949,7 +949,8 @@ __device__ __forceinline__ void decode_q6k_sub32_lane(const uint8_t* __restrict_
@@ -1064,7 +1206,28 @@ index d2a7097..14dde6e 100644
      const uint2 ql = __ldg(&st->ql[lane]);
      const uint32_t qh = __ldg(&st->qh[lane]);
      const float2 sc0 = __half22float2(__ldg(&st->sc[gid]));
-@@ -3445,21 +3451,25 @@ void launch_q6k_topk_cpasync(dim3 grid, cudaStream_t stream, const uint8_t* w_by
+@@ -1327,7 +1333,7 @@ __global__ void __launch_bounds__(128, 4)
+ q4_topk_mma_kernel(const Q4RowTile64* __restrict__ q4_tiles, int cols, int prefix_vocab, int top_k,
+                    const int32_t* __restrict__ q8_qs, const float* __restrict__ q8_d,
+                    float* __restrict__ stage_vals, int32_t* __restrict__ stage_ids,
+-                   int total_chunks) {
++                   int total_chunks, int skip_at_tile, int skip_delta_tiles) {
+     constexpr int k_warps = 4;
+     constexpr int k_threads = k_warps * 32;
+     __shared__ int32_t sm_qs[MaxBlocks][M][9];
+@@ -1380,7 +1386,10 @@ q4_topk_mma_kernel(const Q4RowTile64* __restrict__ q4_tiles, int cols, int prefi
+     int iter = 0;
+     for (int tile_idx = static_cast<int>(blockIdx.x); tile_idx < n_tiles;
+          tile_idx += tile_stride, ++iter) {
+-        const Q4RowTile64* rt = q4_tiles + tile_idx;
++        const int phys_tile = (skip_at_tile > 0 && tile_idx >= skip_at_tile)
++                                  ? (tile_idx + skip_delta_tiles)
++                                  : tile_idx;
++        const Q4RowTile64* rt = q4_tiles + phys_tile;
+         float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+ 
+         auto load_q_vec = [&](int blk) -> uint2 {
+@@ -3445,21 +3454,25 @@ void launch_q6k_topk_cpasync(dim3 grid, cudaStream_t stream, const uint8_t* w_by
  }
  
  void repack_q6k_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles,
@@ -1093,6 +1256,65 @@ index d2a7097..14dde6e 100644
              static_cast<Q4RowTile64*>(dst_q4_tiles));
      }
      CUDA_CHECK(cudaGetLastError());
+@@ -3469,7 +3482,7 @@ template <int MM>
+ void launch_q4_topk_m(int k, const Q4RowTile64* q4_tiles, int prefix_vocab,
+                       const weights::Dense& hot_w, int total_vocab, int top_k,
+                       const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
+-                      int32_t* stage_ids, Stream stream) {
++                      int32_t* stage_ids, Stream stream, int skip_at_tile, int skip_delta_tiles) {
+     const int q4_blocks = q4_topk_blocks(prefix_vocab);
+     const int hot_count = total_vocab - prefix_vocab;
+     const int hot_blocks = q4_hot_tail_blocks(hot_count);
+@@ -3479,7 +3492,8 @@ void launch_q4_topk_m(int k, const Q4RowTile64* q4_tiles, int prefix_vocab,
+         cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+     CUDA_CHECK(carve);
+     fn<<<static_cast<unsigned>(q4_blocks), 128, 0, stream>>>(
+-        q4_tiles, k, prefix_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, total_chunks);
++        q4_tiles, k, prefix_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, total_chunks,
++        skip_at_tile, skip_delta_tiles);
+     CUDA_CHECK(cudaGetLastError());
+     if (hot_blocks > 0) {
+         if (hot_w.layout == weights::DenseLayout::s8tc_16x32) {
+@@ -3511,14 +3525,16 @@ void launch_q4_topk_m(int k, const Q4RowTile64* q4_tiles, int prefix_vocab,
+ 
+ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
+                      const weights::Dense& hot_q6k_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
+-                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream) {
++                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream,
++                     int skip_at_tile, int skip_delta_tiles) {
+     if (m <= 0) return;
+     SEPPIA_CHECK(x != nullptr && q4_tiles != nullptr && hot_q6k_w.data != nullptr &&
+                      q8_qs_ws != nullptr && q8_d_ws != nullptr && stage_vals != nullptr &&
+                      stage_ids != nullptr,
+                  "dflash2::q4_lm_head_topk: null pointer");
+     SEPPIA_CHECK(m >= 2 && m <= 8 && k == 2048 && top_k >= 1 && top_k <= k_q4_max_top_k &&
+-                     prefix_vocab > 0 && prefix_vocab <= total_vocab,
++                     prefix_vocab > 0 && prefix_vocab <= total_vocab &&
++                     skip_at_tile >= 0 && skip_delta_tiles >= 0,
+                  "dflash2::q4_lm_head_topk: invalid shape");
+     const int nblocks = k >> 5;
+     const dim3 qgrid(static_cast<unsigned>((m * nblocks + 3) / 4));
+@@ -3527,13 +3543,13 @@ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles,
+ 
+     const auto* tiles = static_cast<const Q4RowTile64*>(q4_tiles);
+     switch (m) {
+-        case 2: launch_q4_topk_m<2>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 3: launch_q4_topk_m<3>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 4: launch_q4_topk_m<4>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 5: launch_q4_topk_m<5>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 6: launch_q4_topk_m<6>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 7: launch_q4_topk_m<7>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
+-        case 8: launch_q4_topk_m<8>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream); break;
++        case 2: launch_q4_topk_m<2>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 3: launch_q4_topk_m<3>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 4: launch_q4_topk_m<4>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 5: launch_q4_topk_m<5>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 6: launch_q4_topk_m<6>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 7: launch_q4_topk_m<7>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
++        case 8: launch_q4_topk_m<8>(k, tiles, prefix_vocab, hot_q6k_w, total_vocab, top_k, q8_qs_ws, q8_d_ws, stage_vals, stage_ids, stream, skip_at_tile, skip_delta_tiles); break;
+         default: SEPPIA_CHECK(false, "dflash2::q4_lm_head_topk: m must be in 2..8");
+     }
+ }
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index eff0ed4..5396841 100644
 --- a/src/models/common/model.h
@@ -1148,10 +1370,18 @@ index cddf990..1874569 100644
              suffix_.load_corpus(*settings.suffix_corpus_path);
          }
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 166964b..263ee07 100644
+index 166964b..0a773bf 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
-@@ -521,7 +521,8 @@ bool Qwen4Runtime::next_layer_wants_hc_q8(int layer_idx, int end_layer, bool fus
+@@ -5,6 +5,7 @@
+ #include "core/check.h"
+ #include "core/math.h"
+ #include "core/log.h"
++#include "core/os.h"
+ #include "core/perf.h"
+ #include "kernels/attn/gqa_qsa.h"
+ #include "kernels/blas/blas.h"
+@@ -521,7 +522,8 @@ bool Qwen4Runtime::next_layer_wants_hc_q8(int layer_idx, int end_layer, bool fus
  }
  
  void Qwen4Runtime::stage_ple_sync_slot(int slot, std::span<const int32_t> tokens,
@@ -1161,7 +1391,7 @@ index 166964b..263ee07 100644
      if (!state_->has_ple || tokens.empty()) return;
      SEPPIA_CHECK(slot == 0 || slot == 1, "qwen4: invalid PLE staging slot");
      state_->ple_prefetch.wait_slot(slot);
-@@ -541,11 +542,11 @@ void Qwen4Runtime::stage_ple_sync_slot(int slot, std::span<const int32_t> tokens
+@@ -541,11 +543,11 @@ void Qwen4Runtime::stage_ple_sync_slot(int slot, std::span<const int32_t> tokens
      if (n_rows <= k_stack_rows) {
          std::array<int32_t, k_stack_rows> stack_ids{};
          const std::span<int32_t> id_span(stack_ids.data(), n_rows);
@@ -1175,7 +1405,70 @@ index 166964b..263ee07 100644
          weights_->ple_table.gather_rows_raw(row_ids, host_dst);
      }
      if (state_->ple_dev_in_use[idx]) {
-@@ -1963,6 +1964,18 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1835,11 +1837,18 @@ void Qwen4Runtime::seal_step_all_layers(int m, cudaStream_t stream) const {
+ 
+ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, bool sparse_qsa,
+                                     HeadMode head_mode, int pruned_top_k,
+-                                    const kernels::TreeSpec* tree_spec_dev) const {
++                                    const kernels::TreeSpec* tree_spec_dev,
++                                    DecodeStage stage) const {
+     const int hidden = model_.hidden;
+     const int hc_count = model_.hc_count > 0 ? model_.hc_count : k_hc_count;
+     const int hc_dim = hc_count * hidden;
+     const bool is_tree = (tree_spec_dev != nullptr);
++    const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
++    const bool run_pre = (stage != DecodeStage::post_ple);
++    const bool run_post = (stage != DecodeStage::pre_ple);
++    const int il_begin = (stage == DecodeStage::post_ple && ple_layer > 0) ? ple_layer : 0;
++    const int il_end =
++        (stage == DecodeStage::pre_ple && ple_layer > 0) ? ple_layer : model_.num_layers;
+ 
+     DeferredStash def{};
+     const DeferredStash* def_ptr = nullptr;
+@@ -1857,7 +1866,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+     const int32_t* const tok_dev = is_tree ? tree_spec_dev->tokens : state_->dev_tokens;
+ 
+     nn::Tensor<__nv_bfloat16> hc_state{state_->dev_hc_mid, m, hc_dim};
+-    {
++    if (run_pre) {
+         auto sc = c.scope();
+         nn::Tensor<__nv_bfloat16> emb_out{};
+         if (weights_->embed_on_host) {
+@@ -1877,12 +1886,15 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+     auto hc_norm = c.alloc<__nv_bfloat16>(m, hc_dim);
+     bool hc_norm_valid = false;
+     bool hc_q8_valid = false;
+-    for (int il = 0; il < model_.num_layers; ++il) {
++    for (int il = il_begin; il < il_end; ++il) {
+         run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
+                   next_layer_norm_w(il, model_.num_layers, true),
+                   next_layer_wants_hc_q8(il, model_.num_layers, true, m), 0, state_->dev_pos,
+                   nullptr, false, sparse_qsa, def_ptr, state_->dev_taps, tok_dev);
+     }
++    if (!run_post) {
++        return;
++    }
+     if (!c.is_measuring()) {
+         seal_step_all_layers(m, c.stream);
+     }
+@@ -1951,18 +1963,36 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+     }
+ 
+     const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
++    const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
++    const bool split_ple = state_->has_ple && !ple_uva && ple_layer > 0 &&
++                           ple_layer < model_.num_layers &&
++                           (env::integer_or("SEPPIA_PLE_OVERLAP", 1) != 0);
+     if (!is_tree) {
+         const std::span<const int32_t> tok_span(state_->last_set_tokens.data(),
+                                                 static_cast<std::size_t>(m));
+         stage_embed_if_host(tok_span);
+         if (ple_uva) {
+             upload_ple_prev_from_history();
+-        } else if (state_->has_ple) {
++        } else if (state_->has_ple && !split_ple) {
+             stage_ple_from_history(0, tok_span);
+             state_->ple_ready_event[0].wait(stream_.get());
          }
      } else if (ple_uva) {
          upload_ple_prev_from_history();
@@ -1184,26 +1477,117 @@ index 166964b..263ee07 100644
 +                                   sizeof(kernels::TreeSpec), cudaMemcpyDeviceToHost,
 +                                   stream_.get()));
 +        cuda::sync_download(stream_.get());
-+        stage_ple_tree_from_history(
-+            0,
-+            std::span<const int32_t>(state_->host_tree_spec_pinned->tokens,
-+                                     static_cast<std::size_t>(m)),
-+            std::span<const int8_t>(state_->host_tree_spec_pinned->parent,
-+                                    static_cast<std::size_t>(m)));
-+        state_->ple_ready_event[0].wait(stream_.get());
++        if (!split_ple) {
++            stage_ple_tree_from_history(
++                0,
++                std::span<const int32_t>(state_->host_tree_spec_pinned->tokens,
++                                         static_cast<std::size_t>(m)),
++                std::span<const int8_t>(state_->host_tree_spec_pinned->parent,
++                                        static_cast<std::size_t>(m)));
++            state_->ple_ready_event[0].wait(stream_.get());
++        }
      }
  
      const bool use_graph = allow_graph && graphs_enabled_;
-@@ -2003,7 +2016,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
-                          tree_spec_dev);
+@@ -1972,38 +2002,71 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+     const int top_blocks = idx_budget / idx_ratio;
+     const bool sparse_qsa = top_blocks > 0 && ((state_->cur_pos + m) / idx_ratio) > top_blocks;
+ 
+-    if (use_graph) {
+-        const GraphKey key{m, record_snapshots, sparse_qsa, head_mode,
+-                           head_mode == HeadMode::pruned_topk ? pruned_top_k : 0, is_tree};
+-        const auto r = model::capture_or_replay(graphs_, key, stream_.get(), [&] {
+-            nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+-                                      state_->decode_scratch.capacity_bytes(), stream_.get());
+-            emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
+-                             tree_spec_dev);
+-        });
+-        if (r.status == model::GraphReplay::fallback) {
+-            nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+-                                      state_->decode_scratch.capacity_bytes(), stream_.get());
+-            emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
+-                             tree_spec_dev);
+-        }
+-        model::record_graph_result(
+-            record_snapshots ? perf::state().spec_graph : perf::state().decode_graph, r);
+-    } else {
+-        if (!graphs_enabled_) {
+-            if (record_snapshots) {
+-                perf::state().spec_graph.hit(false, "disabled by config", false);
+-            } else {
+-                perf::state().decode_graph.hit(false, "disabled by config", false);
++    auto run_stage = [&](DecodeStage stage) -> model::GraphCaptureResult {
++        if (use_graph) {
++            const GraphKey key{m, record_snapshots, sparse_qsa, head_mode,
++                               head_mode == HeadMode::pruned_topk ? pruned_top_k : 0, is_tree,
++                               stage};
++            const auto r = model::capture_or_replay(graphs_, key, stream_.get(), [&] {
++                nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
++                                          state_->decode_scratch.capacity_bytes(), stream_.get());
++                emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
++                                 tree_spec_dev, stage);
++            });
++            if (r.status == model::GraphReplay::fallback) {
++                nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
++                                          state_->decode_scratch.capacity_bytes(), stream_.get());
++                emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
++                                 tree_spec_dev, stage);
+             }
++            return r;
+         }
+         nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+                                   state_->decode_scratch.capacity_bytes(), stream_.get());
+-        emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k,
+-                         tree_spec_dev);
++        emit_decode_full(c, m, record_snapshots, sparse_qsa, head_mode, pruned_top_k, tree_spec_dev,
++                         stage);
++        return {};
++    };
++
++    model::GraphCaptureResult graph_res{};
++    if (split_ple) {
++        const auto r_pre = run_stage(DecodeStage::pre_ple);
++        if (is_tree) {
++            stage_ple_tree_from_history(
++                0,
++                std::span<const int32_t>(state_->host_tree_spec_pinned->tokens,
++                                         static_cast<std::size_t>(m)),
++                std::span<const int8_t>(state_->host_tree_spec_pinned->parent,
++                                        static_cast<std::size_t>(m)));
++        } else {
++            const std::span<const int32_t> tok_span(state_->last_set_tokens.data(),
++                                                    static_cast<std::size_t>(m));
++            stage_ple_from_history(0, tok_span);
++        }
++        state_->ple_ready_event[0].wait(stream_.get());
++        const auto r_post = run_stage(DecodeStage::post_ple);
++        if (r_pre.status == model::GraphReplay::fallback) {
++            graph_res = r_pre;
++        } else if (r_post.status == model::GraphReplay::fallback) {
++            graph_res = r_post;
++        } else if (r_pre.status == model::GraphReplay::captured ||
++                   r_post.status == model::GraphReplay::captured) {
++            graph_res = {model::GraphReplay::captured, nullptr};
++        } else {
++            graph_res = {model::GraphReplay::hit, nullptr};
++        }
++    } else {
++        graph_res = run_stage(DecodeStage::full);
      }
  
 -    if (state_->has_ple && !ple_uva && !is_tree) {
++    auto& graph_stats = record_snapshots ? perf::state().spec_graph : perf::state().decode_graph;
++    if (use_graph) {
++        model::record_graph_result(graph_stats, graph_res);
++    } else if (!graphs_enabled_) {
++        graph_stats.hit(false, "disabled by config", false);
++    }
++
 +    if (state_->has_ple && !ple_uva) {
          state_->ple_consumed_event[0].record(stream_.get());
          state_->ple_dev_in_use[0] = true;
      }
-@@ -2035,6 +2048,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
+@@ -2035,6 +2098,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
          ple_history_prev(state_->token_history, weights_->ple_table.params().ngram_size));
  }
  
@@ -1219,10 +1603,31 @@ index 166964b..263ee07 100644
                                         Stream s) {
      if (state_->num_full <= 0 || keep_tokens <= 0) return;
 diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
-index 894cc7e..e313bb3 100644
+index 894cc7e..94a3197 100644
 --- a/src/models/qwen4/internal.h
 +++ b/src/models/qwen4/internal.h
-@@ -385,6 +385,7 @@ struct State {
+@@ -225,6 +225,12 @@ enum class HeadMode : uint8_t {
+     pruned_topk = 2,
+ };
+ 
++enum class DecodeStage : uint8_t {
++    full = 0,
++    pre_ple = 1,
++    post_ple = 2,
++};
++
+ struct GraphKey {
+     int m = 1;
+     bool snapshots = false;
+@@ -232,6 +238,7 @@ struct GraphKey {
+     HeadMode head_mode = HeadMode::full_logits;
+     int pruned_top_k = 0;
+     bool tree_mode = false;
++    DecodeStage stage = DecodeStage::full;
+     bool operator==(const GraphKey&) const noexcept = default;
+ };
+ 
+@@ -385,6 +392,7 @@ struct State {
      int64_t* host_pos_pinned = nullptr;
      int32_t* host_ple_prev_ring = nullptr;
      int ple_prev_ring_slot = 0;
@@ -1230,7 +1635,7 @@ index 894cc7e..e313bb3 100644
      int32_t* host_out_token_pinned = nullptr;
      kernels::head::AcceptResult* host_accept_pinned = nullptr;
      int32_t* host_draft_count_pinned = nullptr;
-@@ -538,8 +539,11 @@ class Qwen4Runtime final : public ModelRuntime {
+@@ -538,8 +546,11 @@ class Qwen4Runtime final : public ModelRuntime {
      void grow_kv_mapped(int target_tokens);
      void shrink_kv_mapped(int target_tokens);
      void stage_ple_sync_slot(int slot, std::span<const int32_t> tokens,
@@ -1243,6 +1648,16 @@ index 894cc7e..e313bb3 100644
      void submit_ple_prefetch(int slot, std::span<const int32_t> tokens,
                               std::span<const int32_t> prev_tokens);
      void upload_ple_prev_from_history();
+@@ -610,7 +621,8 @@ class Qwen4Runtime final : public ModelRuntime {
+     void emit_wide_greedy_head(nn::Ctx& c, nn::Tensor<const __nv_bfloat16> final_h) const;
+     void emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, bool sparse_qsa = true,
+                           HeadMode head_mode = HeadMode::full_logits, int pruned_top_k = 0,
+-                          const kernels::TreeSpec* tree_spec_dev = nullptr) const;
++                          const kernels::TreeSpec* tree_spec_dev = nullptr,
++                          DecodeStage stage = DecodeStage::full) const;
+     const float* run_decode_impl(int m, bool allow_graph, bool deferred_commit,
+                                  HeadMode head_mode = HeadMode::full_logits, int pruned_top_k = 0,
+                                  const kernels::TreeSpec* tree_spec_dev = nullptr);
 diff --git a/src/models/qwen4/kernels.cu b/src/models/qwen4/kernels.cu
 index c441c4a..e730153 100644
 --- a/src/models/qwen4/kernels.cu
