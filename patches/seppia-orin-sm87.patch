@@ -3472,7 +3472,7 @@ index cddf990413b50d21ffb98eea37ac1151a9d2f337..1874569885d192a09a88381d48894b06
              suffix_.load_corpus(*settings.suffix_corpus_path);
          }
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26af6055c42 100644
+index 166964bf2f00e490eef0689b22e64531340e2a68..877c2118f74d0dd7e0671979f0f70ee6e5b5fe42 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -5,6 +5,7 @@
@@ -3554,20 +3554,29 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          weights_->ple_table.gather_rows_raw(row_ids, host_dst);
      }
      if (state_->ple_dev_in_use[idx]) {
-@@ -991,7 +994,11 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
+@@ -991,11 +994,17 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
      }
  
      if (!c.is_measuring() && !fused_conv_done) {
--        if (use_deferred) {
 +        const bool can_fused_banks =
 +            use_deferred && shape.head_dim == 128 && shape.conv_k == 4 &&
 +            state_->gdn_norm_counters != nullptr &&
 +            (deferred->tree_spec == nullptr || tokens <= kernels::k_max_tree_nodes);
-+        if (use_deferred && !can_fused_banks) {
-             kernels::gdn::conv1d_silu_deferred(
-                 qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
-                 deferred->gdn_conv_in[gdn_idx], tokens, qkv_dim, shape.conv_k, deferred->tree_spec,
-@@ -1018,12 +1025,34 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
+         if (use_deferred) {
+-            kernels::gdn::conv1d_silu_deferred(
+-                qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
+-                deferred->gdn_conv_in[gdn_idx], tokens, qkv_dim, shape.conv_k, deferred->tree_spec,
+-                c.stream);
++            if (!can_fused_banks) {
++                kernels::gdn::conv1d_silu_deferred(
++                    qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, qkv_conv.data,
++                    deferred->gdn_conv_in[gdn_idx], tokens, qkv_dim, shape.conv_k,
++                    deferred->tree_spec, c.stream);
++            }
+         } else {
+             kernels::gdn::conv1d_silu_strided(qkv_in, qkv_stride, lw.gdn.conv_w, conv_s, conv_s,
+                                               qkv_conv.data, tokens, qkv_dim, shape.conv_k,
+@@ -1018,12 +1027,34 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(nn::Ctx& c, const LayerWei
              if (use_deferred) {
                  const kernels::dense::Q8Scratch q8 =
                      want_q8 ? kernels::dense::q8_1_scratch() : kernels::dense::Q8Scratch{};
@@ -3608,7 +3617,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
                  norm_done = true;
              } else if (want_q8 && state_->gdn_norm_counters != nullptr) {
                  const kernels::dense::Q8Scratch q8 = kernels::dense::q8_1_scratch();
-@@ -1835,15 +1864,30 @@ void Qwen4Runtime::seal_step_all_layers(int m, cudaStream_t stream) const {
+@@ -1835,15 +1866,30 @@ void Qwen4Runtime::seal_step_all_layers(int m, cudaStream_t stream) const {
  
  void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, bool sparse_qsa,
                                      HeadMode head_mode, int pruned_top_k,
@@ -3640,7 +3649,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          def.gdn_qkv = state_->gdn_qkv_stash.data();
          def.gdn_conv_in = state_->gdn_conv_in_stash.data();
          def.gdn_ba = state_->gdn_ba_stash.data();
-@@ -1857,7 +1901,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+@@ -1857,7 +1903,7 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
      const int32_t* const tok_dev = is_tree ? tree_spec_dev->tokens : state_->dev_tokens;
  
      nn::Tensor<__nv_bfloat16> hc_state{state_->dev_hc_mid, m, hc_dim};
@@ -3649,7 +3658,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -1877,12 +1921,15 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
+@@ -1877,12 +1923,15 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool deferred_commit, boo
      auto hc_norm = c.alloc<__nv_bfloat16>(m, hc_dim);
      bool hc_norm_valid = false;
      bool hc_q8_valid = false;
@@ -3666,7 +3675,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
      if (!c.is_measuring()) {
          seal_step_all_layers(m, c.stream);
      }
-@@ -1942,6 +1989,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1942,6 +1991,7 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
                                             HeadMode head_mode, int pruned_top_k,
                                             const kernels::TreeSpec* tree_spec_dev) {
      SEPPIA_CHECK(m >= 1 && m <= k_max_decode_m, "qwen4: decode width out of range");
@@ -3674,7 +3683,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
      ensure_kv_capacity(state_->cur_pos + m);
  
      const bool is_tree = (tree_spec_dev != nullptr);
-@@ -1951,18 +1999,36 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1951,18 +2001,36 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
      }
  
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
@@ -3712,7 +3721,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
      }
  
      const bool use_graph = allow_graph && graphs_enabled_;
-@@ -1972,38 +2038,71 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
+@@ -1972,38 +2040,71 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
      const int top_blocks = idx_budget / idx_ratio;
      const bool sparse_qsa = top_blocks > 0 && ((state_->cur_pos + m) / idx_ratio) > top_blocks;
  
@@ -3810,7 +3819,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          state_->ple_consumed_event[0].record(stream_.get());
          state_->ple_dev_in_use[0] = true;
      }
-@@ -2035,6 +2134,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
+@@ -2035,6 +2136,14 @@ void Qwen4Runtime::stage_ple_from_history(int slot, std::span<const int32_t> tok
          ple_history_prev(state_->token_history, weights_->ple_table.params().ngram_size));
  }
  
@@ -3825,7 +3834,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
  void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool compact_tree,
                                         Stream s) {
      if (state_->num_full <= 0 || keep_tokens <= 0) return;
-@@ -2074,10 +2181,10 @@ void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool comp
+@@ -2074,10 +2183,10 @@ void Qwen4Runtime::commit_qsa_deferred(int keep_tokens, int round_pos, bool comp
  
  void Qwen4Runtime::commit_decode_deferred(int linear_count,
                                            const kernels::TreeCommit* commit_dev,
@@ -3838,7 +3847,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          kernels::gdn::HeadMap hm = kernels::gdn::HeadMap::grouped;
          for (int il = 0; il < model_.num_layers; ++il) {
              const LayerWeights& lw = weights_->layers[static_cast<std::size_t>(il)];
-@@ -2103,10 +2210,14 @@ void Qwen4Runtime::commit_decode_deferred(int linear_count,
+@@ -2103,10 +2212,14 @@ void Qwen4Runtime::commit_decode_deferred(int linear_count,
  }
  
  void Qwen4Runtime::commit_decode_tree(int keep_tokens, int round_pos, bool need_dflash_taps,
@@ -3855,7 +3864,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
      if (state_->num_full > 0 && keep_tokens > 1) {
          kernels::attn::GqaCompactKv ckv{};
          ckv.format = state_->kv_fmt;
-@@ -2374,44 +2485,58 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2374,44 +2487,58 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
          !sparse_wide ||
          kernels::attn::qsa_index_select_scratch_bytes(n, state_->max_qsa_blocks) <=
              (std::size_t{32} << 20);
@@ -3942,7 +3951,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
                  if (ple_layer > 0) stage_ple_from_history(0, tokens);
                  state_->ple_ready_event[0].wait(stream_.get());
                  state_->ple_active_slot = 0;
-@@ -2420,12 +2545,15 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2420,12 +2547,15 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
                        next_layer_norm_w(il, model_.num_layers, false), false,
                        pos_dev_arg ? 0 : pos0, pos_dev_arg, nullptr, true, sparse_wide, &def,
                        record_taps ? taps.data : nullptr, ple_uva ? ple_tok_dev.data : nullptr);
@@ -3959,7 +3968,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
          bool dummy_q8 = false;
          uint16_t* const head_taps = (record_taps && last_slot >= 0) ? taps.data : nullptr;
          final_h = run_hc_mix(body_c, weights_->hc_head, hc_state, {}, nullptr, false, false,
-@@ -2440,25 +2568,59 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
+@@ -2440,25 +2570,59 @@ Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t>
          state_->host_pos_pinned[1] = static_cast<int64_t>(pos0) + state_->rope_pos_delta;
          CUDA_CHECK(cudaMemcpyAsync(state_->dev_pos, state_->host_pos_pinned, 2 * sizeof(int64_t),
                                     cudaMemcpyHostToDevice, stream_.get()));
@@ -4034,7 +4043,7 @@ index 166964bf2f00e490eef0689b22e64531340e2a68..18756c60e3509a5253e38d0503a7c26a
      }
  
      const uint16_t* const tap_ptr =
-@@ -2477,6 +2639,7 @@ void Qwen4Runtime::sync_pending_draft_prompt() noexcept {
+@@ -2477,6 +2641,7 @@ void Qwen4Runtime::sync_pending_draft_prompt() noexcept {
  
  PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* drafter) {
      sync_pending_draft_prompt();
