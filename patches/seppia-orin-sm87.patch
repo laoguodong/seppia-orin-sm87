@@ -1193,7 +1193,7 @@ index 45dd033..b039e36 100644
      cuda::PinnedHost park_pinned_stage_;
      bool park_pinned_stage_failed_ = false;
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index 6e02a17..7be90f1 100644
+index 6e02a17..b57c1c9 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
@@ -1226,26 +1226,31 @@ index 6e02a17..7be90f1 100644
      reload_tier_index();
      if (store_ != nullptr && ops_.snapshot_pages_to_bytes != nullptr) {
          bg_park_worker_ = std::thread([this] { bg_park_main(); });
-@@ -244,6 +247,18 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
+@@ -244,6 +247,23 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
      if (cow.is_ok && cow.is_copied) sync_slot_pages(ar.slot_id);
  }
  
 +void Loop::restore_checkpoint(int32_t slot_id, const KvMatchResult& match) {
 +    const int tail_pages = match.private_prefix_pages(kv_pool_.config().page_tokens);
-+    if (tail_pages > 0) {
-+        const std::vector<int32_t> pages = kv_pool_.slot_pages(slot_id);
-+        ops_.restore_checkpoint_tail(match.checkpoint_slot,
-+            std::span<const int32_t>(pages).subspan(match.page_ids.size(),
-+                                                    static_cast<std::size_t>(tail_pages)));
++    try {
++        if (tail_pages > 0) {
++            const std::vector<int32_t> pages = kv_pool_.slot_pages(slot_id);
++            const auto tail = std::span<const int32_t>(pages).subspan(
++                match.page_ids.size(), static_cast<std::size_t>(tail_pages));
++            ops_.restore_checkpoint_tail(match.checkpoint_slot, tail);
++        }
++        runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
++                           models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
++    } catch (...) {
++        if (tail_pages > 0) kv_pool_.discard_sealed_checkpoint(match.checkpoint_slot);
++        throw;
 +    }
-+    runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
-+                       models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
 +}
 +
  models::SlotSampling Loop::build_slot_sampling(const ActiveReq& ar, bool has_gumbel) const noexcept {
      const Sampling& s = ar.req->sampling;
      models::SlotSampling out{};
-@@ -433,7 +448,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -433,7 +453,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
@@ -1254,7 +1259,7 @@ index 6e02a17..7be90f1 100644
      ReuseMode reuse = (!radix_tier_hit && match.reused_tokens > 0)
                            ? (match.checkpoint_slot >= 0 ? ReuseMode::checkpoint : ReuseMode::extend)
                            : ReuseMode::none;
-@@ -460,9 +475,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -460,9 +480,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      const int l1_reused = radix_tier_hit ? 0 : match.reused_tokens;
      const int target_reused = tier_hit ? tier_hit->matched_tokens : l1_reused;
@@ -1268,17 +1273,29 @@ index 6e02a17..7be90f1 100644
  
      KvPoolStats ks = kv_pool_.stats();
      if (!plan::can_admit(ks, page_tokens, unmatched)) {
-@@ -511,8 +528,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -511,8 +533,19 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
              runtime_.reset_slot(slot_id);
          }
      } else if (match.checkpoint_slot >= 0) {
 -        runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
 -                           models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
-+        restore_checkpoint(slot_id, match);
++        try {
++            restore_checkpoint(slot_id, match);
++        } catch (...) {
++            kv_pool_.release_slot(slot_id);
++            reset_slot_and_drafter(slot_id);
++            {
++                std::lock_guard lock(req->done_mu);
++                req->error = std::current_exception();
++                req->done = true;
++            }
++            req->done_cv.notify_all();
++            return true;
++        }
      } else if (start_pos == 0) {
          runtime_.reset_slot(slot_id);
      }
-@@ -600,7 +616,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+@@ -600,7 +633,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      }
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
@@ -1287,7 +1304,7 @@ index 6e02a17..7be90f1 100644
          const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
          const bool worth_implicit_split =
              (aligned_end >= min_ckpt_tokens) &&
-@@ -662,7 +678,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -662,7 +695,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
      }
  
@@ -1296,7 +1313,7 @@ index 6e02a17..7be90f1 100644
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
          const auto ck = kv_pool_.attach_checkpoint(
-@@ -683,8 +699,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -683,8 +716,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              if (!superseded_by_new) park_evicted_checkpoint(*ck.evicted);
          }
          if (ck.checkpoint_slot >= 0) {
@@ -1346,7 +1363,7 @@ index 1b4ae83..a48f424 100644
      void sync_slot_pages_trimmed(int32_t slot_id, int prev_pages);
      void seal_and_sync(ActiveReq& ar, bool force_seal_tail = false);
 diff --git a/src/engine/loop_decode.cpp b/src/engine/loop_decode.cpp
-index 54bf52e..15131db 100644
+index 54bf52e..7c6077b 100644
 --- a/src/engine/loop_decode.cpp
 +++ b/src/engine/loop_decode.cpp
 @@ -934,11 +934,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
@@ -1365,7 +1382,11 @@ index 54bf52e..15131db 100644
          if (new_slot_id < 0) {
              req->is_resumed = true;
              {
-@@ -960,8 +962,7 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -957,11 +959,11 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+             continue;
+         }
+ 
++        target->slot_id = new_slot_id;
          if (new_slot_id != old_slot_id) invalidate_pending_batch_draft_slot(new_slot_id);
          const int start_pos_tokens = use_l1_match ? match.reused_tokens : 0;
          if (use_l1_match && match.checkpoint_slot >= 0) {
@@ -1375,6 +1396,14 @@ index 54bf52e..15131db 100644
          } else if (start_pos_tokens == 0) {
              runtime_.reset_slot(new_slot_id);
          }
+@@ -980,7 +982,6 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+             plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
+         runtime_.set_slot_modifiers(new_slot_id, req->sampling, penalty_history);
+ 
+-        target->slot_id = new_slot_id;
+         target->target_prefill_tokens = static_cast<int>(target->all_tokens.size());
+         target->prefill_pos = start_pos_tokens;
+         target->seq_tokens = start_pos_tokens;
 diff --git a/src/engine/plan.cpp b/src/engine/plan.cpp
 index dd9b7a7..7f0ef9d 100644
 --- a/src/engine/plan.cpp
@@ -1937,7 +1966,7 @@ index e2abfe1..51d5c4d 100644
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
-index fe50223..b6ac8e3 100644
+index fe50223..37f9a1c 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
 @@ -20,8 +20,9 @@ using namespace seppia;
@@ -1969,7 +1998,7 @@ index fe50223..b6ac8e3 100644
      draft::Drafter* drafter_ = nullptr;
      std::array<int, 2> widths_{1, 4};
      std::vector<SlotState> slot_state_;
-@@ -661,6 +663,64 @@ void test_loop_checkpoint_warm_and_clear_caches() {
+@@ -661,6 +663,79 @@ void test_loop_checkpoint_warm_and_clear_caches() {
      SEPPIA_TEST_EQ(reused, 0);
  }
  
@@ -1993,12 +2022,14 @@ index fe50223..b6ac8e3 100644
 +    std::vector<int32_t> restored_pages;
 +    int saved_slot = -1;
 +    int restored_slot = -1;
++    bool fail_restore = false;
 +    engine::LoopHostOps ops{};
 +    ops.save_checkpoint_tail = [&](int32_t slot, std::span<const int32_t> pages) {
 +        saved_slot = slot;
 +        saved_pages.assign(pages.begin(), pages.end());
 +    };
 +    ops.restore_checkpoint_tail = [&](int32_t slot, std::span<const int32_t> pages) {
++        if (fail_restore) throw std::runtime_error("test checkpoint restore");
 +        restored_slot = slot;
 +        restored_pages.assign(pages.begin(), pages.end());
 +    };
@@ -2027,6 +2058,19 @@ index fe50223..b6ac8e3 100644
 +    SEPPIA_TEST_EQ(runtime.copy_slot_calls, 2);
 +    loop.kv_pool().verify_invariants();
 +
++    fail_restore = true;
++    bool failed = false;
++    try {
++        (void)generate();
++    } catch (const std::runtime_error&) {
++        failed = true;
++    }
++    SEPPIA_TEST_CHECK(failed);
++    SEPPIA_TEST_EQ(loop.kv_pool().stats().active_slots, 0);
++    SEPPIA_TEST_EQ(loop.kv_pool().stats().checkpoint_slots_used, 0);
++    fail_restore = false;
++    SEPPIA_TEST_EQ(generate().reused_tokens, 0);
++
 +    loop.clear_caches();
 +    SEPPIA_TEST_EQ(generate().reused_tokens, 0);
 +}
@@ -2034,7 +2078,7 @@ index fe50223..b6ac8e3 100644
  models::BatchSpec make_qwen4_capability_spec() noexcept {
      constexpr std::size_t k_kib = std::size_t{1} << 10;
      constexpr std::size_t k_mib = std::size_t{1} << 20;
-@@ -2266,6 +2326,7 @@ int main() {
+@@ -2266,6 +2341,7 @@ int main() {
          test_loop_concurrent_c8_and_spec_verify();
          test_loop_slot_error_isolation_and_preemption();
          test_loop_checkpoint_warm_and_clear_caches();
