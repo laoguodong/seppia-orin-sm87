@@ -85,7 +85,7 @@ index a7433be..102845a 100644
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index 6b2dcc1..2a5bd36 100644
+index 6b2dcc1..e5a7ee8 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
 @@ -27,14 +27,14 @@ enum class Kind : uint8_t {
@@ -105,6 +105,26 @@ index 6b2dcc1..2a5bd36 100644
  
  enum class Mode : uint8_t {
      distribution,
+@@ -51,6 +51,7 @@ struct SlotCaps {
+     int max_neural_slots = 0;
+     int max_suffix_slots = 0;
+     std::size_t neural_slot_bytes = 0;
++    std::size_t neural_checkpoint_bytes = 0;
+ 
+     constexpr int max_slots() const noexcept {
+         return max_neural_slots > max_suffix_slots ? max_neural_slots : max_suffix_slots;
+@@ -254,6 +255,11 @@ class Drafter {
+     virtual void warm_slots(std::span<const int> /*slot_counts*/, int /*verify_row_cap*/,
+                             Stream /*stream*/, std::size_t /*vram_floor_bytes*/ = 0) {}
+     virtual void reset_slot(int32_t /*slot_id*/, Stream /*stream*/) {}
++    virtual void init_slot_checkpoints(int /*count*/) {}
++    virtual void save_slot_checkpoint(int32_t /*id*/, int32_t /*slot_id*/,
++                                      int /*prefix_tokens*/, Stream /*stream*/) {}
++    virtual bool restore_slot_checkpoint(int32_t /*id*/, int32_t /*slot_id*/,
++                                         int /*prefix_tokens*/, Stream /*stream*/) { return false; }
+     virtual void retain_slot_prefix(int32_t /*slot_id*/, int /*prefix_tokens*/, Stream /*stream*/) {}
+     virtual void observe_slot(int32_t /*slot_id*/, int /*start_pos*/,
+                               std::span<const int32_t> /*tokens*/,
 diff --git a/include/seppia/edit.h b/include/seppia/edit.h
 index 65db587..388bf4b 100644
 --- a/include/seppia/edit.h
@@ -1131,7 +1151,7 @@ index 3c20ffa..a7c523a 100644
                    "KvPool::verify_invariants: alive_radix_nodes_ mismatch");
      require_logic(counted_ckpts + static_cast<int>(free_checkpoint_slots_.size()) ==
 diff --git a/src/engine/live.cpp b/src/engine/live.cpp
-index ea1b12a..7acd919 100644
+index ea1b12a..56a66db 100644
 --- a/src/engine/live.cpp
 +++ b/src/engine/live.cpp
 @@ -1,5 +1,6 @@
@@ -1141,7 +1161,15 @@ index ea1b12a..7acd919 100644
  #include "core/cuda_check.h"
  #include "core/heap.h"
  #include "core/log.h"
-@@ -419,6 +420,36 @@ class LiveEngine final : public Engine {
+@@ -311,6 +312,7 @@ class LiveEngine final : public Engine {
+             .host_ram_available_bytes = os::ram_available_bytes(),
+             .kv_grow = cfg.kv_grow,
+             .use_multi_slot_spec = resolved.options.use_multi_slot_spec,
++            .cache_is_enabled = resolved.options.cache_isolation != tier::CacheIsolation::off,
+         };
+         const std::size_t finalize_reserve = runtime_->finalize_reserve_bytes();
+         const plan::PoolPlanResult plan_res =
+@@ -419,6 +421,36 @@ class LiveEngine final : public Engine {
              }
              return {f, t};
          };
@@ -1178,7 +1206,7 @@ index ea1b12a..7acd919 100644
          aux_park_stream_ = cuda::OwnedStream::create(true);
          park_handoff_ev_ = cuda::Event::create(cudaEventDisableTiming);
  
-@@ -672,6 +703,7 @@ class LiveEngine final : public Engine {
+@@ -672,6 +704,7 @@ class LiveEngine final : public Engine {
                                 "drafter does not support VMM RAM parking");
              return false;
          }
@@ -1186,7 +1214,7 @@ index ea1b12a..7acd919 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = true;
-@@ -686,11 +718,20 @@ class LiveEngine final : public Engine {
+@@ -686,11 +719,20 @@ class LiveEngine final : public Engine {
              if (!parked_) return true;
          }
          CUDA_CHECK(cudaSetDevice(device_index_));
@@ -1207,7 +1235,7 @@ index ea1b12a..7acd919 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = false;
-@@ -906,6 +947,8 @@ class LiveEngine final : public Engine {
+@@ -906,6 +948,8 @@ class LiveEngine final : public Engine {
      std::unique_ptr<tier::Store> store_;
      cuda::OwnedStream aux_park_stream_;
      cuda::Event park_handoff_ev_;
@@ -1217,7 +1245,7 @@ index ea1b12a..7acd919 100644
      cuda::PinnedHost park_pinned_stage_;
      bool park_pinned_stage_failed_ = false;
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index 8a0bc2e..34a0529 100644
+index 8a0bc2e..dc7d973 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
@@ -1250,7 +1278,15 @@ index 8a0bc2e..34a0529 100644
      reload_tier_index();
      if (store_ != nullptr && ops_.snapshot_pages_to_bytes != nullptr) {
          bg_park_worker_ = std::thread([this] { bg_park_main(); });
-@@ -244,6 +247,23 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
+@@ -192,6 +195,7 @@ void Loop::reset_slot_and_drafter(int32_t slot_id) noexcept {
+     } catch (...) {
+     }
+     if (drafter_ != nullptr) {
++        runtime_.sync_pending_draft_prompt();
+         try {
+             drafter_->reset_slot(slot_id, runtime_.stream());
+         } catch (...) {
+@@ -244,6 +248,38 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
      if (cow.is_ok && cow.is_copied) sync_slot_pages(ar.slot_id);
  }
  
@@ -1271,10 +1307,25 @@ index 8a0bc2e..34a0529 100644
 +    }
 +}
 +
++bool Loop::restore_drafter_prefix(int32_t slot_id, int32_t checkpoint_slot,
++                                 std::span<const int32_t> prefix) {
++    if (drafter_ == nullptr) return false;
++    runtime_.sync_pending_draft_prompt();
++    const Stream stream = runtime_.stream();
++    drafter_->reset_slot(slot_id, stream);
++    if (prefix.empty()) return false;
++
++    const bool restored = checkpoint_slot >= 0 &&
++        drafter_->restore_slot_checkpoint(checkpoint_slot, slot_id, static_cast<int>(prefix.size()),
++                                          stream);
++    drafter_->observe_slot(slot_id, 0, prefix, nullptr, stream);
++    return restored;
++}
++
  models::SlotSampling Loop::build_slot_sampling(const ActiveReq& ar, bool has_gumbel) const noexcept {
      const Sampling& s = ar.req->sampling;
      models::SlotSampling out{};
-@@ -433,7 +453,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -433,7 +469,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
@@ -1283,7 +1334,7 @@ index 8a0bc2e..34a0529 100644
      ReuseMode reuse = (!radix_tier_hit && match.reused_tokens > 0)
                            ? (match.checkpoint_slot >= 0 ? ReuseMode::checkpoint : ReuseMode::extend)
                            : ReuseMode::none;
-@@ -459,9 +479,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -459,9 +495,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      const int l1_reused = radix_tier_hit ? 0 : match.reused_tokens;
      const int target_reused = tier_hit ? tier_hit->matched_tokens : l1_reused;
@@ -1297,29 +1348,97 @@ index 8a0bc2e..34a0529 100644
  
      KvPoolStats ks = kv_pool_.stats();
      if (!plan::can_admit(ks, page_tokens, unmatched)) {
-@@ -510,8 +532,19 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -492,32 +530,46 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+ 
+     int start_pos = l1_reused;
+     tier::Location reuse_location = tier::Location::host_ram;
+-    if (tier_hit) {
+-        const std::vector<int32_t> restore_pids = kv_pool_.slot_pages(slot_id);
+-        const bool ok = ops_.restore_pages(
+-            tier_hit->id, restore_pids, models::SlotRef{slot_id, models::SlotKind::active});
+-        if (ok) {
+-            start_pos = tier_hit->matched_tokens;
+-            reuse = ReuseMode::parked;
+-            reuse_location = tier_hit->resident;
+-        } else {
+-            kv_pool_.detach_tier_entry(tier_hit->id);
+-            kv_pool_.trim_tail_pages(slot_id, 0);
+-            std::vector<int32_t> fresh;
+-            (void)kv_pool_.reserve_slot_pages(slot_id, 1, fresh);
+-            start_pos = 0;
+-            reuse = ReuseMode::none;
++    bool draft_prefix_restored = false;
++    try {
++        if (tier_hit) {
++            const std::vector<int32_t> restore_pids = kv_pool_.slot_pages(slot_id);
++            const bool ok = ops_.restore_pages(
++                tier_hit->id, restore_pids, models::SlotRef{slot_id, models::SlotKind::active});
++            if (ok) {
++                start_pos = tier_hit->matched_tokens;
++                reuse = ReuseMode::parked;
++                reuse_location = tier_hit->resident;
++            } else {
++                kv_pool_.detach_tier_entry(tier_hit->id);
++                kv_pool_.trim_tail_pages(slot_id, 0);
++                std::vector<int32_t> fresh;
++                (void)kv_pool_.reserve_slot_pages(slot_id, 1, fresh);
++                start_pos = 0;
++                reuse = ReuseMode::none;
++                runtime_.reset_slot(slot_id);
++            }
++        } else if (match.checkpoint_slot >= 0) {
++            restore_checkpoint(slot_id, match);
++        } else if (start_pos == 0) {
              runtime_.reset_slot(slot_id);
          }
-     } else if (match.checkpoint_slot >= 0) {
+-    } else if (match.checkpoint_slot >= 0) {
 -        runtime_.copy_slot(models::SlotRef{slot_id, models::SlotKind::active},
 -                           models::SlotRef{match.checkpoint_slot, models::SlotKind::checkpoint});
-+        try {
-+            restore_checkpoint(slot_id, match);
-+        } catch (...) {
-+            kv_pool_.release_slot(slot_id);
-+            reset_slot_and_drafter(slot_id);
-+            {
-+                std::lock_guard lock(req->done_mu);
-+                req->error = std::current_exception();
-+                req->done = true;
-+            }
-+            req->done_cv.notify_all();
-+            return true;
+-    } else if (start_pos == 0) {
+-        runtime_.reset_slot(slot_id);
+-    }
+ 
+-    sync_slot_pages(slot_id);
+-    if (drafter_ != nullptr) drafter_->reset_slot(slot_id, runtime_.stream());
++        sync_slot_pages(slot_id);
++        draft_prefix_restored = restore_drafter_prefix(
++            slot_id, tier_hit ? -1 : match.checkpoint_slot,
++            std::span<const int32_t>(full_tokens).first(static_cast<std::size_t>(start_pos)));
++    } catch (...) {
++        kv_pool_.release_slot(slot_id);
++        reset_slot_and_drafter(slot_id);
++        {
++            std::lock_guard lock(req->done_mu);
++            req->error = std::current_exception();
++            req->done = true;
 +        }
-     } else if (start_pos == 0) {
-         runtime_.reset_slot(slot_id);
++        req->done_cv.notify_all();
++        return true;
++    }
+ 
+     const std::vector<int32_t> pen_hist =
+         plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
+@@ -531,6 +583,8 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+     ar->prefill_pos = start_pos;
+     ar->seq_tokens = start_pos;
+     ar->kv_synced_tokens = start_pos;
++    ar->neural_synced_pos = draft_prefix_restored ? start_pos : -1;
++    ar->has_complete_draft_prefix = start_pos == 0 || draft_prefix_restored;
+     ar->is_prefilling = true;
+ 
+     if (!req->billing_frozen) {
+@@ -541,10 +595,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      }
-@@ -599,7 +632,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+ 
+     if (drafter_ != nullptr && start_pos > 0) {
+-        drafter_->observe_slot(
+-            slot_id, 0,
+-            std::span<const int32_t>(ar->all_tokens.data(), static_cast<std::size_t>(start_pos)),
+-            nullptr, runtime_.stream());
+         ar->suffix_synced_pos = start_pos;
+     }
+ 
+@@ -599,7 +649,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      }
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
@@ -1328,7 +1447,7 @@ index 8a0bc2e..34a0529 100644
          const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
          const bool worth_implicit_split =
              (aligned_end >= min_ckpt_tokens) &&
-@@ -661,7 +694,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -661,7 +711,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
      }
  
@@ -1337,7 +1456,7 @@ index 8a0bc2e..34a0529 100644
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
          const auto ck = kv_pool_.attach_checkpoint(
-@@ -681,8 +714,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -681,8 +731,33 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              if (!superseded_by_new) park_evicted_checkpoint(*ck.evicted);
          }
          if (ck.checkpoint_slot >= 0) {
@@ -1357,6 +1476,14 @@ index 8a0bc2e..34a0529 100644
 +                    runtime_.copy_slot(
 +                        models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
 +                        models::SlotRef{active_req.slot_id, models::SlotKind::active});
++                    if (drafter_ != nullptr && drafter_->slot_caps().neural_checkpoint_bytes > 0) {
++                        const bool draft_synced = active_req.has_complete_draft_prefix &&
++                            active_req.neural_synced_pos == split.split_to_save;
++                        if (draft_synced) runtime_.sync_pending_draft_prompt();
++                        drafter_->save_slot_checkpoint(
++                            ck.checkpoint_slot, active_req.slot_id,
++                            draft_synced ? split.split_to_save : 0, runtime_.stream());
++                    }
 +                } catch (...) {
 +                    if (sealed) kv_pool_.discard_sealed_checkpoint(ck.checkpoint_slot);
 +                    throw;
@@ -1365,8 +1492,16 @@ index 8a0bc2e..34a0529 100644
              active_req.highest_saved_split =
                  std::max(active_req.highest_saved_split, split.split_to_save);
          }
+@@ -1097,6 +1172,7 @@ void Loop::finish_active(std::size_t idx, FinishReason reason, bool allow_seal)
+         idle_slot0_.image_digests = ar->req->image_digests;
+         idle_slot0_.drafter_synced =
+             (drafter_ != nullptr && ar->neural_synced_pos == ar->seq_tokens);
++        idle_slot0_.has_complete_draft_prefix = ar->has_complete_draft_prefix;
+     } else {
+         invalidate_pending_batch_draft_slot(ar->slot_id);
+         kv_pool_.release_slot(ar->slot_id);
 diff --git a/src/engine/loop.h b/src/engine/loop.h
-index ee9262f..becfff6 100644
+index ee9262f..c5780ea 100644
 --- a/src/engine/loop.h
 +++ b/src/engine/loop.h
 @@ -45,6 +45,8 @@ struct LoopHostOps {
@@ -1378,19 +1513,54 @@ index ee9262f..becfff6 100644
  };
  
  struct LoopConfig {
-@@ -269,6 +271,7 @@ class Loop {
+@@ -138,6 +140,7 @@ class Loop {
+         int kv_synced_tokens = 0;
+         int yields_so_far = 0;
+         int neural_synced_pos = -1;
++        bool has_complete_draft_prefix = false;
+         int suffix_synced_pos = -1;
+         bool is_prefilling = true;
+         bool solo_spec_tried = false;
+@@ -187,6 +190,7 @@ class Loop {
+         std::vector<int32_t> tokens;
+         std::vector<tier::ImageDigest> image_digests;
+         bool drafter_synced = false;
++        bool has_complete_draft_prefix = false;
+     };
+ 
+     struct PendingBatchDraft {
+@@ -269,6 +273,9 @@ class Loop {
      bool ensure_pages_for_step(std::span<const KvStepReserveRequest> reqs,
                                 std::vector<KvStepAllocation>& out_allocs);
      void ensure_sealkv_private_page(ActiveReq& ar);
 +    void restore_checkpoint(int32_t slot_id, const KvMatchResult& match);
++    bool restore_drafter_prefix(int32_t slot_id, int32_t checkpoint_slot,
++                                std::span<const int32_t> prefix);
      void sync_slot_pages(int32_t slot_id);
      void sync_slot_pages_trimmed(int32_t slot_id, int prev_pages);
      void seal_and_sync(ActiveReq& ar, bool force_seal_tail = false);
 diff --git a/src/engine/loop_decode.cpp b/src/engine/loop_decode.cpp
-index dfea63f..8a83e03 100644
+index dfea63f..32db8d8 100644
 --- a/src/engine/loop_decode.cpp
 +++ b/src/engine/loop_decode.cpp
-@@ -1023,11 +1023,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -149,6 +149,7 @@ bool Loop::try_admit_idle_slot0(const std::shared_ptr<Request>& req,
+     const int start_pos_tokens = static_cast<int>(cached_tokens);
+     const int page_tokens = kv_pool_.config().page_tokens;
+     const bool drafter_synced = idle_slot0_.drafter_synced;
++    const bool has_complete_draft_prefix = idle_slot0_.has_complete_draft_prefix;
+     idle_slot0_ = {};
+     if (grammar_worker_ != nullptr) grammar_worker_->cancel_slot(0);
+ 
+@@ -173,6 +174,8 @@ bool Loop::try_admit_idle_slot0(const std::shared_ptr<Request>& req,
+     active_req->kv_synced_tokens = start_pos_tokens;
+     active_req->highest_saved_split = (start_pos_tokens / page_tokens) * page_tokens;
+     active_req->neural_synced_pos = drafter_synced ? start_pos_tokens : -1;
++    active_req->has_complete_draft_prefix =
++        drafter_synced && has_complete_draft_prefix;
+     active_req->suffix_synced_pos = start_pos_tokens;
+     active_req->is_prefilling = true;
+ 
+@@ -1023,11 +1026,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
          const KvMatchResult match =
              kv_pool_.match_prefix(target->all_tokens, req->image_digests, req->tenant_ns);
          const bool use_l1_match =
@@ -1406,7 +1576,7 @@ index dfea63f..8a83e03 100644
          if (new_slot_id < 0) {
              req->is_resumed = true;
              {
-@@ -1046,11 +1048,11 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -1046,35 +1051,28 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
              continue;
          }
  
@@ -1420,7 +1590,21 @@ index dfea63f..8a83e03 100644
          } else if (start_pos_tokens == 0) {
              runtime_.reset_slot(new_slot_id);
          }
-@@ -1069,7 +1071,6 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+         sync_slot_pages(new_slot_id);
+-        if (drafter_ != nullptr) {
+-            drafter_->reset_slot(new_slot_id, runtime_.stream());
+-            if (start_pos_tokens > 0) {
+-                drafter_->observe_slot(
+-                    new_slot_id, 0,
+-                    std::span<const int32_t>(target->all_tokens.data(),
+-                                             static_cast<std::size_t>(start_pos_tokens)),
+-                    nullptr, runtime_.stream());
+-            }
+-        }
++        const bool draft_prefix_restored = restore_drafter_prefix(
++            new_slot_id, admit_match.checkpoint_slot,
++            std::span<const int32_t>(target->all_tokens).first(static_cast<std::size_t>(start_pos_tokens)));
+         const std::vector<int32_t> penalty_history =
              plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
          runtime_.set_slot_modifiers(new_slot_id, req->sampling, penalty_history);
  
@@ -1428,11 +1612,18 @@ index dfea63f..8a83e03 100644
          target->target_prefill_tokens = static_cast<int>(target->all_tokens.size());
          target->prefill_pos = start_pos_tokens;
          target->seq_tokens = start_pos_tokens;
+         target->kv_synced_tokens = start_pos_tokens;
+-        target->neural_synced_pos = -1;
++        target->neural_synced_pos = draft_prefix_restored ? start_pos_tokens : -1;
++        target->has_complete_draft_prefix = start_pos_tokens == 0 || draft_prefix_restored;
+         target->suffix_synced_pos = start_pos_tokens;
+         target->is_prefilling = true;
+         target->first_logits_dev = nullptr;
 diff --git a/src/engine/plan.cpp b/src/engine/plan.cpp
-index 90f1ea0..8c8b5f9 100644
+index 90f1ea0..03ab329 100644
 --- a/src/engine/plan.cpp
 +++ b/src/engine/plan.cpp
-@@ -265,10 +265,22 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
+@@ -265,15 +265,30 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
      return out;
  }
  
@@ -1449,17 +1640,40 @@ index 90f1ea0..8c8b5f9 100644
                                   const RuntimePoolOptions& opts) {
      PoolPlanInput plan_in{};
      plan_in.spec = runtime.batch_spec();
-+    if (plan_in.spec.checkpoint_bytes > 0) {
-+        plan_in.spec.checkpoint_bytes += sealed_checkpoint_tail_bytes(plan_in.spec, runtime.kv_format());
++    plan_in.draft_caps = drafter ? drafter->slot_caps() : draft::SlotCaps{};
++    if (!opts.cache_is_enabled) {
++        plan_in.spec.checkpoint_slots = 0;
++    } else if (plan_in.spec.checkpoint_bytes > 0) {
++        plan_in.spec.checkpoint_bytes += sealed_checkpoint_tail_bytes(plan_in.spec, runtime.kv_format()) +
++                                         plan_in.draft_caps.neural_checkpoint_bytes;
 +    }
      if (opts.plan_recommended_max_slots > 0) {
          plan_in.spec.recommended_max_slots =
              std::min(plan_in.spec.recommended_max_slots, opts.plan_recommended_max_slots);
+     }
+-    plan_in.draft_caps = drafter ? drafter->slot_caps() : draft::SlotCaps{};
+     plan_in.requested_max_batch_slots = opts.requested_max_batch_slots;
+     plan_in.target_ctx_tokens = opts.target_ctx_tokens;
+     plan_in.free_vram_bytes = opts.free_vram_bytes;
+@@ -287,6 +302,7 @@ PoolPlanResult init_runtime_pool(models::ModelRuntime& runtime, draft::Drafter*
+     runtime.init_batch_pool(res.pool);
+     if (drafter != nullptr) {
+         drafter->init_slots(res.fitted_neural_slots, res.fitted_suffix_slots, runtime.stream());
++        drafter->init_slot_checkpoints(res.pool.checkpoint_slots);
+     }
+     return res;
+ }
 diff --git a/src/engine/plan.h b/src/engine/plan.h
-index 830698f..0b1b969 100644
+index 830698f..3aa3d3e 100644
 --- a/src/engine/plan.h
 +++ b/src/engine/plan.h
-@@ -55,6 +55,8 @@ static_assert(std::is_trivially_copyable_v<RuntimePoolOptions>);
+@@ -50,11 +50,14 @@ struct RuntimePoolOptions {
+     std::size_t host_ram_available_bytes = 0;
+     bool kv_grow = true;
+     bool use_multi_slot_spec = true;
++    bool cache_is_enabled = true;
+ };
+ static_assert(std::is_trivially_copyable_v<RuntimePoolOptions>);
  
  PoolPlanResult pool(const PoolPlanInput& in) noexcept;
  
@@ -1526,7 +1740,7 @@ index 88d771c..72fa48f 100644
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index e0b6904..0d5353d 100644
+index e0b6904..4422895 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
 @@ -1348,6 +1348,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -1548,8 +1762,51 @@ index e0b6904..0d5353d 100644
      const std::filesystem::path dir = resolve_dflash2_path(settings, model_path);
      cfg_ = load_config(dir);
      ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
+@@ -2767,12 +2779,26 @@ void DFlash2::set_suffix_hint(int match_len, std::span<const int32_t> tokens) no
+     }
+ }
+ 
++DFlash2::ShortlistState DFlash2::shortlist_state() const noexcept {
++    return {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
++}
++
++void DFlash2::restore_shortlist_state(const ShortlistState& saved) noexcept {
++    active_tier_ = saved.active_tier;
++    obs_count_ = saved.obs_count;
++    win_pos_ = saved.win_pos;
++    miss_mask_ = saved.miss_mask;
++    hot_cursor_ = saved.hot_cursor;
++    hot_ring_ = saved.hot_ring;
++    rebuild_hot_mask();
++}
++
+ void DFlash2::save_checkpoint(Stream stream) {
+     last_stream_ = stream;
+     CUDA_CHECK(
+         cudaMemcpyAsync(checkpoint_buf_, kv_ring_base_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
+     checkpoint_length_ = length_;
+-    ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
++    ckpt_shortlist_ = shortlist_state();
+ 
+     constexpr int32_t k_df2_meta_magic = 0x44463231;
+     constexpr int32_t k_df2_meta_ver = 1;
+@@ -2807,13 +2833,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
+     CUDA_CHECK(
+         cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
+     length_ = checkpoint_length_;
+-    active_tier_ = ckpt_shortlist_.active_tier;
+-    obs_count_ = ckpt_shortlist_.obs_count;
+-    win_pos_ = ckpt_shortlist_.win_pos;
+-    miss_mask_ = ckpt_shortlist_.miss_mask;
+-    hot_cursor_ = ckpt_shortlist_.hot_cursor;
+-    hot_ring_ = ckpt_shortlist_.hot_ring;
+-    rebuild_hot_mask();
++    restore_shortlist_state(ckpt_shortlist_);
+ }
+ 
+ std::vector<ConstDeviceSpan> DFlash2::checkpoint_read_spans() const {
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 328848e..7ac6738 100644
+index 328848e..d8ec0e0 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -622,8 +622,8 @@ class DFlash2 final : public draft::Drafter {
@@ -1563,7 +1820,37 @@ index 328848e..7ac6738 100644
      }
      void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                         int max_width) noexcept override;
-@@ -772,6 +772,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -637,6 +637,9 @@ class DFlash2 final : public draft::Drafter {
+     void warm_slots(std::span<const int> slot_counts, int verify_row_cap, Stream stream,
+                     std::size_t vram_floor_bytes = 0) override;
+     void reset_slot(int32_t slot_id, Stream stream) override;
++    void init_slot_checkpoints(int count) override;
++    void save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) override;
++    bool restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) override;
+     void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override;
+     void observe_slot(int32_t slot_id, int start_token_pos, std::span<const int32_t> tokens,
+                       const uint16_t* taps_bf16_dev, Stream stream) override;
+@@ -759,10 +762,19 @@ class DFlash2 final : public draft::Drafter {
+         std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring{};
+     };
+ 
++    ShortlistState shortlist_state() const noexcept;
++    void restore_shortlist_state(const ShortlistState& saved) noexcept;
+     void rebuild_hot_mask() noexcept;
+     bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
+                                ShortlistState& out_state) const noexcept;
+ 
++    struct SlotCheckpoint {
++        int prefix_tokens = 0;
++        bool has_solo_shortlist = false;
++        ShortlistState shortlist{};
++    };
++    cuda::DeviceBuffer slot_checkpoint_rings_;
++    std::vector<SlotCheckpoint> slot_checkpoints_;
+     ShortlistState ckpt_shortlist_{};
+     std::vector<int32_t> ckpt_ctx_meta_;
+ 
+@@ -772,6 +784,7 @@ class DFlash2 final : public draft::Drafter {
      bool graph_ready_ = false;
      bool tree_graph_ready_ = false;
  
@@ -1571,6 +1858,71 @@ index 328848e..7ac6738 100644
      bool tree_mode_ = false;
      float tree_temp_ = 0.0f;
      float tree_depth_decay_ = 0.95f;
+diff --git a/src/models/common/dflash2_slots.cpp b/src/models/common/dflash2_slots.cpp
+index 124c9b4..0a1ddd9 100644
+--- a/src/models/common/dflash2_slots.cpp
++++ b/src/models/common/dflash2_slots.cpp
+@@ -49,6 +49,7 @@ draft::SlotCaps DFlash2::slot_caps() const noexcept {
+     caps.max_neural_slots = slots_initialized_ ? slot_count_ : k_max_batch_draft_slots;
+     caps.max_suffix_slots = 0;
+     caps.neural_slot_bytes = kv_ring_bytes_;
++    caps.neural_checkpoint_bytes = kv_ring_bytes_;
+     return caps;
+ }
+ 
+@@ -335,6 +336,52 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
+     extra_kv_rings_[static_cast<std::size_t>(slot_id - 1)].zero_async(stream);
+ }
+ 
++void DFlash2::init_slot_checkpoints(int count) {
++    const auto n = static_cast<std::size_t>(std::max(0, count));
++    slot_checkpoint_rings_ = n > 0 ? cuda::DeviceBuffer(n * kv_ring_bytes_) : cuda::DeviceBuffer{};
++    slot_checkpoints_.assign(n, {});
++}
++
++void DFlash2::save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) {
++    const auto index = static_cast<std::size_t>(id);
++    if (index >= slot_checkpoints_.size()) return;
++    SlotCheckpoint& saved = slot_checkpoints_[index];
++    saved.prefix_tokens = 0;
++    if (prefix_tokens <= 0 || slot_id < 0 || slot_id >= slot_count_ ||
++        (slot_id == 0 && length_ != prefix_tokens)) {
++        return;
++    }
++
++    last_stream_ = stream;
++    auto* dst = static_cast<std::byte*>(slot_checkpoint_rings_.data()) + index * kv_ring_bytes_;
++    CUDA_CHECK(cudaMemcpyAsync(dst, slot_ring_base(slot_id), kv_ring_bytes_,
++                               cudaMemcpyDeviceToDevice, stream));
++    saved.has_solo_shortlist = slot_id == 0 && num_tiers_ > 1;
++    if (saved.has_solo_shortlist) saved.shortlist = shortlist_state();
++    saved.prefix_tokens = prefix_tokens;
++}
++
++bool DFlash2::restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) {
++    const auto index = static_cast<std::size_t>(id);
++    if (index >= slot_checkpoints_.size() || prefix_tokens <= 0 ||
++        slot_id < 0 || slot_id >= slot_count_) {
++        return false;
++    }
++    const SlotCheckpoint& saved = slot_checkpoints_[index];
++    if (saved.prefix_tokens != prefix_tokens) return false;
++
++    last_stream_ = stream;
++    const auto* src = static_cast<const std::byte*>(slot_checkpoint_rings_.data()) +
++                      index * kv_ring_bytes_;
++    CUDA_CHECK(cudaMemcpyAsync(slot_ring_base(slot_id), src, kv_ring_bytes_,
++                               cudaMemcpyDeviceToDevice, stream));
++    if (slot_id == 0) {
++        length_ = prefix_tokens;
++        if (saved.has_solo_shortlist) restore_shortlist_state(saved.shortlist);
++    }
++    return true;
++}
++
+ void DFlash2::retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) {
+     last_stream_ = stream;
+     if (slot_id == 0) length_ = std::max(0, prefix_tokens);
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index ea7c870..21a4648 100644
 --- a/src/models/common/model.h
@@ -1593,6 +1945,31 @@ index ea7c870..21a4648 100644
  
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
+diff --git a/src/models/common/spec_helpers.h b/src/models/common/spec_helpers.h
+index 24a832e..ada24e8 100644
+--- a/src/models/common/spec_helpers.h
++++ b/src/models/common/spec_helpers.h
+@@ -333,6 +333,20 @@ class SuffixHybridMixin : public Base {
+         suffix_pool_.reset_slot(slot_id);
+     }
+ 
++    void init_slot_checkpoints(int count) override {
++        inner_.init_slot_checkpoints(count);
++    }
++
++    void save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                              Stream stream) override {
++        inner_.save_slot_checkpoint(id, slot_id, prefix_tokens, stream);
++    }
++
++    bool restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                                 Stream stream) override {
++        return inner_.restore_slot_checkpoint(id, slot_id, prefix_tokens, stream);
++    }
++
+     void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override {
+         inner_.retain_slot_prefix(slot_id, prefix_tokens, stream);
+     }
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
 index 7b0fecd..2100f26 100644
 --- a/src/models/qwen4/forward.cpp
@@ -2002,7 +2379,7 @@ index e2abfe1..51d5c4d 100644
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
-index 7f3c03f..cc1daf9 100644
+index 7f3c03f..7d78093 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
 @@ -21,8 +21,9 @@ using namespace seppia;
@@ -2034,10 +2411,88 @@ index 7f3c03f..cc1daf9 100644
      draft::Drafter* drafter_ = nullptr;
      std::array<int, 2> widths_{1, 4};
      std::vector<SlotState> slot_state_;
-@@ -683,6 +685,79 @@ void test_loop_checkpoint_warm_and_clear_caches() {
+@@ -373,6 +375,12 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
+         last_suffix_slots = suffix_slots;
+         tags_.assign(static_cast<std::size_t>(std::max(1, neural_slots)), 0);
+     }
++    void save_slot_checkpoint(int32_t id, int32_t slot, int prefix_tokens, Stream) override {
++        if (on_checkpoint_save) on_checkpoint_save(id, slot, prefix_tokens);
++    }
++    bool restore_slot_checkpoint(int32_t id, int32_t slot, int prefix_tokens, Stream) override {
++        return on_checkpoint_restore && on_checkpoint_restore(id, slot, prefix_tokens);
++    }
+     void reset_slot(int32_t slot_id, Stream) override {
+         if (slot_id >= 0 && static_cast<std::size_t>(slot_id) < tags_.size()) {
+             tags_[static_cast<std::size_t>(slot_id)] = 0;
+@@ -422,6 +430,8 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
+     bool adopt_checkpoint(std::span<const int32_t>, Stream) override { return true; }
+ 
+     draft::SlotCaps caps_override{32, 64, 3};
++    std::function<void(int32_t, int32_t, int)> on_checkpoint_save;
++    std::function<bool(int32_t, int32_t, int)> on_checkpoint_restore;
+     std::function<void(draft::Source)> on_propose;
+     int init_slots_calls = 0;
+     int last_neural_slots = 0;
+@@ -683,6 +693,135 @@ void test_loop_checkpoint_warm_and_clear_caches() {
      SEPPIA_TEST_EQ(reused, 0);
  }
  
++void test_loop_draft_checkpoint_requires_a_complete_prefix() {
++    const models::BatchSpec spec{.branch_mode = models::BranchMode::checkpointed,
++                                 .page_tokens = 16,
++                                 .min_prefix_align_tokens = 16,
++                                 .max_slots = 2,
++                                 .max_kv_pages = 192,
++                                 .mapped_kv_pages = 192,
++                                 .checkpoint_slots = 2};
++    FakeBatchRuntime runtime(spec, 4096, kv::Format::seal4);
++    runtime.init_batch_pool({2, 192, 192, 2, 0});
++    FakeMultiSlotDrafter drafter;
++    drafter.caps_override = {.max_neural_slots = 2, .neural_checkpoint_bytes = 1};
++    drafter.init_slots(2, 0, nullptr);
++
++    std::vector<int> saves;
++    std::vector<int> restores;
++    std::array<int, 2> positions{};
++    bool allow_restore = true;
++    drafter.on_checkpoint_save = [&](int32_t id, int32_t, int tokens) {
++        SEPPIA_TEST_CHECK(!runtime.draft_prompt_pending);
++        positions.at(static_cast<std::size_t>(id)) = tokens;
++        saves.push_back(tokens);
++    };
++    drafter.on_checkpoint_restore = [&](int32_t id, int32_t, int tokens) {
++        restores.push_back(tokens);
++        return allow_restore && positions.at(static_cast<std::size_t>(id)) == tokens;
++    };
++    engine::LoopHostOps ops{};
++    ops.save_checkpoint_tail = [](int32_t, std::span<const int32_t>) {};
++    ops.restore_checkpoint_tail = [](int32_t, std::span<const int32_t>) {};
++    engine::Loop loop(runtime, &drafter, nullptr, {}, ops);
++
++    std::vector<int32_t> base(1033, 15);
++    std::vector<int32_t> extended(1105, 16);
++    std::copy_n(base.begin(), 1024, extended.begin());
++    const auto generate = [&](std::span<const int32_t> ids) {
++        Prompt prompt{};
++        prompt.ids = ids;
++        return loop.generate(prompt, 1, Sampling{}, {},
++                             [](std::span<const int32_t>) { return true; });
++    };
++    SEPPIA_TEST_EQ(generate(base).reused_tokens, 0);
++    SEPPIA_TEST_CHECK((saves == std::vector<int>{1024}));
++    SEPPIA_TEST_EQ(generate(base).reused_tokens, 1024);
++    SEPPIA_TEST_CHECK((restores == std::vector<int>{1024}));
++    SEPPIA_TEST_EQ(saves.size(), 1u);
++
++    allow_restore = false;
++    SEPPIA_TEST_EQ(generate(extended).reused_tokens, 1024);
++    SEPPIA_TEST_CHECK((saves == std::vector<int>{1024, 0}));
++    allow_restore = true;
++    SEPPIA_TEST_EQ(generate(extended).reused_tokens, 1104);
++    SEPPIA_TEST_CHECK((restores == std::vector<int>{1024, 1024, 1104}));
++    loop.kv_pool().verify_invariants();
++}
++
 +void test_loop_sealed_checkpoint_copies_tail_and_resumes() {
 +    const models::BatchSpec spec{.branch_mode = models::BranchMode::checkpointed,
 +                                 .page_tokens = 16,
@@ -2114,11 +2569,12 @@ index 7f3c03f..cc1daf9 100644
  models::BatchSpec make_qwen4_capability_spec() noexcept {
      constexpr std::size_t k_kib = std::size_t{1} << 10;
      constexpr std::size_t k_mib = std::size_t{1} << 20;
-@@ -2654,6 +2729,7 @@ int main() {
+@@ -2654,6 +2793,8 @@ int main() {
          test_loop_concurrent_c8_and_spec_verify();
          test_loop_slot_error_isolation_and_preemption();
          test_loop_checkpoint_warm_and_clear_caches();
 +        test_loop_sealed_checkpoint_copies_tail_and_resumes();
++        test_loop_draft_checkpoint_requires_a_complete_prefix();
          test_loop_sequential_shared_prefix_solo_and_paged_spec();
          test_loop_dormant_constraint_and_idle_slot0_extend();
          test_loop_3tier_warm_bg_park_force_park_and_restart();
