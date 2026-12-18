@@ -303,6 +303,25 @@ index d57f330..ec748b2 100644
  
  constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
      return lookup_name(k_recurrent_state_dtype_names, dtype);
+diff --git a/include/seppia/types.h b/include/seppia/types.h
+index ee2e324..14a5cde 100644
+--- a/include/seppia/types.h
++++ b/include/seppia/types.h
+@@ -97,12 +97,12 @@ enum class PleIoPreference : uint8_t {
+ };
+ 
+ inline constexpr auto k_ple_io_names =
+-    std::to_array<std::pair<std::string_view, PleIoPreference>>({
++    std::array<std::pair<std::string_view, PleIoPreference>, 4>{{
+         {"auto", PleIoPreference::auto_pick},
+         {"direct", PleIoPreference::direct},
+         {"mmap", PleIoPreference::mmap},
+         {"ram", PleIoPreference::ram},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(PleIoPreference p) noexcept {
+     return lookup_name(k_ple_io_names, p);
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
 index 450f0b2..e528d32 100644
 --- a/include/seppia/weights.h
@@ -1315,7 +1334,7 @@ index 7ed2cb2..3f85f3d 100644
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
 -    bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
-+    bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
++    const bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
  
      const uint64_t eff_tenant = tier::effective_tenant_ns(cfg_.cache_isolation, req->tenant_ns);
      std::optional<tier::PrefixMatch> tier_hit;
