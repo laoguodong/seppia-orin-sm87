@@ -44,8 +44,8 @@ jobs:
         working-directory: seppia-src
         run: |
           cmake --preset cpu-tests -G Ninja
-          cmake --build --preset cpu-tests --target test_models_kv_pool test_engine_loop --parallel 4
-          ctest --test-dir build-cpu -R '^(models_kv_pool|engine_loop)$' --output-on-failure --no-tests=error
+          cmake --build --preset cpu-tests --target test_models_dflash2 test_models_kv_pool test_engine_loop --parallel 4
+          ctest --test-dir build-cpu -R '^(models_dflash2|models_kv_pool|engine_loop)$' --output-on-failure --no-tests=error
 
   build-orin-sm87:
     needs: preflight
@@ -79,15 +79,18 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends g++-12 gcc-12 cmake
               cmake --preset orin \
+                -DSEPPIA_BUILD_TESTS=ON \
                 -DCMAKE_C_COMPILER=gcc-12 \
                 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia -j2
+              cmake --build --preset orin --target seppia test_dflash2_kernels -j2
               strip --strip-unneeded build/orin/seppia
+              strip --strip-unneeded build/orin/test_dflash2_kernels
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia
+              cp build/orin/test_dflash2_kernels /work/out/test_dflash2_kernels
             '
 
       - name: Package and verify archive
@@ -101,6 +104,13 @@ jobs:
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
             dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
+
+      - name: Upload DFlash2 CUDA test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: seppia-orin-sm87-dflash2-test
+          path: out/test_dflash2_kernels
+          if-no-files-found: error
 
   publish-release:
     needs: build-orin-sm87
