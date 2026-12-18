@@ -7,13 +7,13 @@ index d61a34e..d884499 100644
  option(SEPPIA_BUILD_CLI "Build Seppia CLI binary" ON)
  option(SEPPIA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors on Seppia targets" OFF)
 +option(SEPPIA_PORTABLE_RUNTIME "Statically link libstdc++/libgcc and the CUDA runtime" OFF)
- 
+
  set(CMAKE_CXX_STANDARD 20)
  set(CMAKE_CXX_STANDARD_REQUIRED ON)
 @@ -36,6 +37,14 @@ if(SEPPIA_ENABLE_CUDA)
    endif()
  endif()
- 
+
 +set(SEPPIA_CUDART CUDA::cudart)
 +if(SEPPIA_PORTABLE_RUNTIME)
 +  set(SEPPIA_CUDART CUDA::cudart_static)
@@ -50,7 +50,7 @@ index d61a34e..d884499 100644
 +      target_link_libraries(vram_balloon PRIVATE ${SEPPIA_CUDART})
        seppia_apply_warnings(vram_balloon)
      endif()
- 
+
 diff --git a/CMakePresets.json b/CMakePresets.json
 index a7433be..102845a 100644
 --- a/CMakePresets.json
@@ -91,7 +91,7 @@ index 6b2dcc1..e5a7ee8 100644
 @@ -27,14 +27,14 @@ enum class Kind : uint8_t {
      hybrid,
  };
- 
+
 -inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
 +inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 6>{{
      {"none", Kind::none},
@@ -102,7 +102,7 @@ index 6b2dcc1..e5a7ee8 100644
      {"hybrid", Kind::hybrid},
 -});
 +}};
- 
+
  enum class Mode : uint8_t {
      distribution,
 @@ -51,6 +51,7 @@ struct SlotCaps {
@@ -110,7 +110,7 @@ index 6b2dcc1..e5a7ee8 100644
      int max_suffix_slots = 0;
      std::size_t neural_slot_bytes = 0;
 +    std::size_t neural_checkpoint_bytes = 0;
- 
+
      constexpr int max_slots() const noexcept {
          return max_neural_slots > max_suffix_slots ? max_neural_slots : max_suffix_slots;
 @@ -254,6 +255,11 @@ class Drafter {
@@ -132,7 +132,7 @@ index 65db587..388bf4b 100644
 @@ -22,12 +22,12 @@ enum class Kind : uint8_t {
      combined,
  };
- 
+
 -inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
 +inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 4>{{
      {"none", Kind::none},
@@ -141,16 +141,16 @@ index 65db587..388bf4b 100644
      {"combined", Kind::combined},
 -});
 +}};
- 
+
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
- 
+
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
 index 5358b0e..24e4ed1 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -60,14 +60,14 @@ enum class CancelReason : uint8_t {
  };
- 
+
  inline constexpr auto k_cancel_reason_names =
 -    std::to_array<std::pair<std::string_view, CancelReason>>({
 +    std::array<std::pair<std::string_view, CancelReason>, 6>{{
@@ -162,13 +162,13 @@ index 5358b0e..24e4ed1 100644
          {"shutdown", CancelReason::shutdown},
 -    });
 +    }};
- 
+
  constexpr std::string_view name_of(CancelReason r) noexcept {
      return lookup_name(k_cancel_reason_names, r);
 @@ -162,12 +162,12 @@ enum class ReuseMode : uint8_t {
      parked,
  };
- 
+
 -inline constexpr auto k_reuse_names = std::to_array<std::pair<std::string_view, ReuseMode>>({
 +inline constexpr auto k_reuse_names = std::array<std::pair<std::string_view, ReuseMode>, 4>{{
      {"none", ReuseMode::none},
@@ -177,13 +177,13 @@ index 5358b0e..24e4ed1 100644
      {"parked", ReuseMode::parked},
 -});
 +}};
- 
+
  constexpr std::string_view name_of(ReuseMode m) noexcept { return lookup_name(k_reuse_names, m); }
- 
+
 @@ -178,12 +178,12 @@ enum class FinishReason : uint8_t {
      cancelled,
  };
- 
+
 -inline constexpr auto k_finish_names = std::to_array<std::pair<std::string_view, FinishReason>>({
 +inline constexpr auto k_finish_names = std::array<std::pair<std::string_view, FinishReason>, 4>{{
      {"stop", FinishReason::stop},
@@ -192,20 +192,20 @@ index 5358b0e..24e4ed1 100644
      {"cancelled", FinishReason::cancelled},
 -});
 +}};
- 
+
  constexpr std::string_view name_of(FinishReason r) noexcept { return lookup_name(k_finish_names, r); }
- 
+
 @@ -230,10 +230,10 @@ enum class LoraMode : uint8_t {
      dynamic,
  };
- 
+
 -inline constexpr auto k_lora_mode_names = std::to_array<std::pair<std::string_view, LoraMode>>({
 +inline constexpr auto k_lora_mode_names = std::array<std::pair<std::string_view, LoraMode>, 2>{{
      {"folded", LoraMode::folded},
      {"dynamic", LoraMode::dynamic},
 -});
 +}};
- 
+
  constexpr std::string_view name_of(LoraMode m) noexcept {
      return lookup_name(k_lora_mode_names, m);
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
@@ -215,7 +215,7 @@ index 21f9487..eed31a7 100644
 @@ -30,30 +30,30 @@ enum class Preset : uint8_t {
      none,
  };
- 
+
 -inline constexpr auto k_preset_names = std::to_array<std::pair<std::string_view, Preset>>({
 +inline constexpr auto k_preset_names = std::array<std::pair<std::string_view, Preset>, 5>{{
      {"auto", Preset::auto_pick},
@@ -225,7 +225,7 @@ index 21f9487..eed31a7 100644
      {"none", Preset::none},
 -});
 +}};
- 
+
  inline constexpr auto k_vision_format_names =
 -    std::to_array<std::pair<std::string_view, VisionFormat>>({
 +    std::array<std::pair<std::string_view, VisionFormat>, 6>{{
@@ -237,7 +237,7 @@ index 21f9487..eed31a7 100644
          {"w4a8", VisionFormat::int4},
 -    });
 +    }};
- 
+
  inline constexpr auto k_vision_mode_names =
 -    std::to_array<std::pair<std::string_view, VisionMode>>({
 +    std::array<std::pair<std::string_view, VisionMode>, 3>{{
@@ -246,7 +246,7 @@ index 21f9487..eed31a7 100644
          {"dynamic", VisionMode::dynamic},
 -    });
 +    }};
- 
+
  enum class CtxMode : uint8_t {
      fixed,
 diff --git a/include/seppia/kv.h b/include/seppia/kv.h
@@ -256,7 +256,7 @@ index 637a712..7a87039 100644
 @@ -28,7 +28,7 @@ enum class Format : uint8_t {
      seal2,
  };
- 
+
 -inline constexpr auto k_format_names = std::to_array<std::pair<std::string_view, Format>>({
 +inline constexpr auto k_format_names = std::array<std::pair<std::string_view, Format>, 12>{{
      {"bf16", Format::bf16},
@@ -268,16 +268,16 @@ index 637a712..7a87039 100644
      {"seal2", Format::seal2},
 -});
 +}};
- 
+
  inline constexpr std::size_t k_format_count = k_format_names.size();
- 
+
 diff --git a/include/seppia/tier.h b/include/seppia/tier.h
 index d57f330..ec748b2 100644
 --- a/include/seppia/tier.h
 +++ b/include/seppia/tier.h
 @@ -42,11 +42,11 @@ enum class CacheIsolation : uint8_t {
  };
- 
+
  inline constexpr auto k_cache_isolation_names =
 -    std::to_array<std::pair<std::string_view, CacheIsolation>>({
 +    std::array<std::pair<std::string_view, CacheIsolation>, 3>{{
@@ -286,12 +286,12 @@ index d57f330..ec748b2 100644
          {"off", CacheIsolation::off},
 -    });
 +    }};
- 
+
  constexpr std::string_view name_of(CacheIsolation mode) noexcept {
      return lookup_name(k_cache_isolation_names, mode);
 @@ -67,11 +67,11 @@ enum class RecurrentStateDtype : uint8_t {
  };
- 
+
  inline constexpr auto k_recurrent_state_dtype_names =
 -    std::to_array<std::pair<std::string_view, RecurrentStateDtype>>({
 +    std::array<std::pair<std::string_view, RecurrentStateDtype>, 3>{{
@@ -300,7 +300,7 @@ index d57f330..ec748b2 100644
          {"bf16", RecurrentStateDtype::bf16},
 -    });
 +    }};
- 
+
  constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
      return lookup_name(k_recurrent_state_dtype_names, dtype);
 diff --git a/include/seppia/types.h b/include/seppia/types.h
@@ -309,7 +309,7 @@ index ee2e324..14a5cde 100644
 +++ b/include/seppia/types.h
 @@ -97,12 +97,12 @@ enum class PleIoPreference : uint8_t {
  };
- 
+
  inline constexpr auto k_ple_io_names =
 -    std::to_array<std::pair<std::string_view, PleIoPreference>>({
 +    std::array<std::pair<std::string_view, PleIoPreference>, 4>{{
@@ -319,7 +319,7 @@ index ee2e324..14a5cde 100644
          {"ram", PleIoPreference::ram},
 -    });
 +    }};
- 
+
  constexpr std::string_view name_of(PleIoPreference p) noexcept {
      return lookup_name(k_ple_io_names, p);
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
@@ -327,9 +327,9 @@ index 450f0b2..e528d32 100644
 --- a/include/seppia/weights.h
 +++ b/include/seppia/weights.h
 @@ -103,7 +103,7 @@ enum class DenseFormat : uint8_t {
- 
+
  static_assert(static_cast<uint8_t>(DenseFormat::exl3) == 15);
- 
+
 -inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, DenseFormat>>({
 +inline constexpr auto k_dense_names = std::array<std::pair<std::string_view, DenseFormat>, 30>{{
      {"bf16", DenseFormat::bf16},
@@ -342,10 +342,10 @@ index 450f0b2..e528d32 100644
 -});
 +}};
  static_assert(k_dense_names.size() == 30);
- 
+
  using kernels::ExpertFormat;
  static_assert(static_cast<uint8_t>(ExpertFormat::exl3) == 17);
- 
+
 -inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
 +inline constexpr auto k_expert_names = std::array<std::pair<std::string_view, ExpertFormat>, 29>{{
      {"nvfp4", ExpertFormat::nvfp4},
@@ -358,11 +358,11 @@ index 450f0b2..e528d32 100644
 -});
 +}};
  static_assert(k_expert_names.size() == 29);
- 
+
  enum class Exl3DenseMode : uint8_t {
 @@ -179,10 +179,10 @@ enum class Exl3DenseMode : uint8_t {
  };
- 
+
  inline constexpr auto k_exl3_dense_names =
 -    std::to_array<std::pair<std::string_view, Exl3DenseMode>>({
 +    std::array<std::pair<std::string_view, Exl3DenseMode>, 2>{{
@@ -370,7 +370,7 @@ index 450f0b2..e528d32 100644
          {"q8_0", Exl3DenseMode::q8_0},
 -    });
 +    }};
- 
+
  using kernels::Exl3Codebook;
  using kernels::ExpertLayout;
 diff --git a/src/cli/doctor.h b/src/cli/doctor.h
@@ -397,15 +397,15 @@ index 5d6faa6..5ef80f3 100644
  #include <vector>
 @@ -129,7 +139,7 @@ struct DoctorReport {
  namespace detail {
- 
+
  inline std::string fmt_gb_u64(std::uint64_t bytes) {
 -    return std::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 +    return fmt_compat::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
  }
- 
+
  inline nlohmann::ordered_json gpu_report_json(const DoctorReport& r) {
 @@ -224,44 +234,44 @@ inline nlohmann::ordered_json history_report_json(const DoctorHistoryReport& h)
- 
+
  inline std::string format_build_value(const DoctorReport& r, std::string_view sep) {
      const std::string cuda_str =
 -        r.build.cuda_toolkit.empty() ? std::string("CUDA unknown") : std::format("CUDA {}", r.build.cuda_toolkit);
@@ -429,7 +429,7 @@ index 5d6faa6..5ef80f3 100644
 +    if (r.cuda_ok && r.has_pdl) out += fmt_compat::format("{}pdl", sep);
      return out;
  }
- 
+
  inline std::string format_model_value(const DoctorModelReport& m, std::string_view sep) {
      const std::string path_str =
          os::path_utf8(m.exists && !m.resolved_path.empty() ? m.resolved_path : m.requested_path);
@@ -456,7 +456,7 @@ index 5d6faa6..5ef80f3 100644
 +    if (!m.ple_env.empty()) out += fmt_compat::format("{}ple={}", sep, m.ple_env);
      return out;
  }
- 
+
  inline std::string format_cache_value(const DoctorCacheEntry& c, std::string_view sep) {
 -    std::string out = std::format("{}{}{}{}{} files ({})", os::path_utf8(c.dir), sep,
 -                                  c.writable ? "writable" : "read-only", sep, c.files.size(),
@@ -498,7 +498,7 @@ index 5d6faa6..5ef80f3 100644
 +                                              pal::bone100, value, pal::reset)
 +                         : fmt_compat::format("{}{:<10}  {}\n", g, label, value);
      };
- 
+
 -    std::string out = is_colour ? std::format("{}{}sfumato \xc2\xb7 seppia doctor{}  {}v{}{}\n",
 -                                              mark, pal::bone_bold, pal::reset, pal::smoke400, r.version, pal::reset)
 -                                : std::format("{}sfumato - seppia doctor  v{}\n", mark, r.version);
@@ -524,7 +524,7 @@ index 5d6faa6..5ef80f3 100644
 +                   ? fmt_compat::format("{} / {} free RAM", detail::fmt_gb_u64(r.ram_avail_bytes),
 +                                        detail::fmt_gb_u64(r.ram_total_bytes))
                     : std::string("unknown"));
- 
+
      int next_row = 4;
 diff --git a/src/core/heap.cpp b/src/core/heap.cpp
 index 168d45d..1eac02e 100644
@@ -549,7 +549,7 @@ index 7edfed2..cb16850 100644
 +++ b/src/core/memory.cpp
 @@ -8,6 +8,7 @@
  #include <cuda_runtime.h>
- 
+
  #include <algorithm>
 +#include <array>
  #include <atomic>
@@ -558,7 +558,7 @@ index 7edfed2..cb16850 100644
 @@ -371,6 +372,26 @@ void MappedHost::reset() noexcept {
      reserved_bytes_ = 0;
  }
- 
+
 +bool is_integrated(int device) noexcept {
 +    constexpr int k_max_cached_devices = 64;
 +    if (device == -1 && cudaGetDevice(&device) != cudaSuccess) {
@@ -587,9 +587,9 @@ index f07a97d..dbdecb8 100644
 --- a/src/core/memory.h
 +++ b/src/core/memory.h
 @@ -193,6 +193,8 @@ PinCheckResult check_pin_headroom_with_trim(std::size_t span_bytes, std::size_t
- 
+
  }  // namespace detail
- 
+
 +bool is_integrated(int device = -1) noexcept;
 +
  std::optional<PinnedHost> try_pin(std::size_t bytes,
@@ -645,7 +645,7 @@ index a9181c7..2901e9a 100644
 +    if (is_off) return fmt::format("OFF({})", r);
      return "ON";
  }
- 
+
 @@ -110,7 +110,7 @@ std::string format_summary_line(const Summary& s, std::string_view decode_str,
      const double total_s = s.prefill_s + s.decode_s;
      const int safe_prompt = std::max(0, s.prompt_tokens);
@@ -671,7 +671,7 @@ index a9181c7..2901e9a 100644
 -    return std::format("OFF({})", reason_str());
 +    return fmt::format("OFF({})", reason_str());
  }
- 
+
  void GraphStats::record_capture() noexcept {
 @@ -293,10 +293,10 @@ std::string GraphStats::format() const {
      const int reps = replays.load(std::memory_order_relaxed);
@@ -686,7 +686,7 @@ index a9181c7..2901e9a 100644
 +    if (is_off) return fmt::format("OFF({})", reason_str());
      return "ON";
  }
- 
+
 @@ -491,7 +491,7 @@ std::string State::format_warnings() const {
      };
      for (const auto& [name, g] : gates) {
@@ -773,11 +773,11 @@ index 78382bd..1a0acd7 100644
 +#include <ranges>
  #include <stdexcept>
  #include <string>
- 
+
 @@ -20,14 +21,17 @@ void require_arg(bool cond, const char* msg) {
      if (!cond) throw std::invalid_argument(msg);
  }
- 
+
 +bool image_overlaps(const tier::ImageDigest& img, int start_token, int64_t end_token) noexcept {
 +    return img.token_count > 0 && img.start_token < end_token &&
 +           static_cast<int64_t>(img.start_token) + img.token_count > start_token;
@@ -797,7 +797,7 @@ index 78382bd..1a0acd7 100644
  }
 @@ -77,6 +81,9 @@ KvPool::KvPool(const KvPoolConfig& config) : cfg_(config) {
      tier_nodes_.emplace_back();
- 
+
      checkpoint_owner_node_.assign(static_cast<std::size_t>(cfg_.checkpoint_slots), k_invalid_node);
 +    if (kv::is_sealed(cfg_.kv_format) && cfg_.branch_mode == models::BranchMode::checkpointed) {
 +        sealed_checkpoints_.resize(static_cast<std::size_t>(cfg_.checkpoint_slots));
@@ -819,7 +819,7 @@ index 78382bd..1a0acd7 100644
      release_checkpoint_locked(node);
 +    release_sealed_checkpoints_locked(node_id);
      node.tier_store_id = 0;
- 
+
      for (int32_t i = keep_pages; i < cur_pages; ++i) {
 @@ -444,6 +453,22 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
      int32_t best_pages = 0;
@@ -841,7 +841,7 @@ index 78382bd..1a0acd7 100644
 +        best_tier_id = 0;
 +    };
 +    if (!sealed_checkpoints_.empty()) consider_sealed_checkpoint(0);
- 
+
      while (matched_pages < max_match_pages) {
          const int32_t tok_off = matched_pages * cfg_.page_tokens;
 @@ -466,31 +491,24 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
@@ -884,7 +884,7 @@ index 78382bd..1a0acd7 100644
 @@ -499,6 +517,7 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
          return KvMatchResult{reused_tokens, -1, tier_id, {}};
      }
- 
+
 +    if (best_pages <= 0) return {};
      const int reused_tokens = best_pages * cfg_.page_tokens;
      prefix_hit_tokens_ += static_cast<uint64_t>(reused_tokens);
@@ -906,11 +906,11 @@ index 78382bd..1a0acd7 100644
 +    path_pages.resize(static_cast<std::size_t>(best_shared_pages));
      return KvMatchResult{reused_tokens, best_ckpt_slot, best_tier_id, std::move(path_pages)};
  }
- 
+
 @@ -657,6 +679,11 @@ KvCowResult KvPool::cow_page(int32_t slot_id, int32_t logical_page_idx) {
      return KvCowResult{old_pid, new_pid, true, true};
  }
- 
+
 +int32_t KvPool::sealable_pages(int32_t tokens) const noexcept {
 +    const int32_t tail_tokens = kv::is_sealed(cfg_.kv_format) ? kv::k_seal_eff_tail_tokens : 0;
 +    return std::max(0, tokens - tail_tokens) / cfg_.page_tokens;
@@ -921,7 +921,7 @@ index 78382bd..1a0acd7 100644
      std::lock_guard lock(mu_);
 @@ -664,12 +691,10 @@ KvSealResult KvPool::seal_pages(int32_t slot_id, std::span<const int32_t> all_to
      if (cfg_.isolation == tier::CacheIsolation::off) return {};
- 
+
      ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
 -    int32_t sealable_tokens = static_cast<int32_t>(all_tokens.size());
 -    if (kv::is_sealed(cfg_.kv_format) && !force_seal_tail) {
@@ -934,7 +934,7 @@ index 78382bd..1a0acd7 100644
 +        force_seal_tail ? tokens / cfg_.page_tokens : sealable_pages(tokens);
 +    const int32_t full_pages = std::min(eligible_pages, static_cast<int32_t>(slot.pages.size()));
      if (full_pages <= slot.sealed_pages) return {};
- 
+
      const uint64_t eff_tenant = slot.tenant_ns;
 @@ -815,6 +840,9 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
      check_slot_active_locked(slot_id, "attach_checkpoint");
@@ -949,7 +949,7 @@ index 78382bd..1a0acd7 100644
 @@ -882,6 +910,105 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
      return res;
  }
- 
+
 +void KvPool::release_sealed_checkpoint_locked(int32_t checkpoint_slot) noexcept {
 +    const auto index = static_cast<std::size_t>(checkpoint_slot);
 +    sealed_checkpoints_[index] = {};
@@ -1067,7 +1067,7 @@ index a3e29fc..5206bfe 100644
 +                                   : reused_tokens / page_tokens - static_cast<int>(page_ids.size());
 +    }
  };
- 
+
  struct KvStepReserveRequest {
 @@ -83,6 +89,7 @@ struct KvCheckpointResult {
      int32_t checkpoint_slot = -1;
@@ -1075,21 +1075,21 @@ index a3e29fc..5206bfe 100644
      std::optional<KvEvictedCheckpoint> evicted;
 +    int shared_pages = 0;
  };
- 
+
  struct KvPreemptedSlot {
 @@ -180,6 +187,8 @@ class KvPool {
      std::vector<KvCachedBranch> recent_unparked_branches(int min_tokens,
                                                           std::size_t max_branches = 8) const;
- 
+
 +    void discard_sealed_checkpoint(int32_t checkpoint_slot);
 +
      std::optional<KvPreemptedSlot> preempt_slot(int32_t slot_id);
      void release_slot(int32_t slot_id);
- 
+
 @@ -228,6 +237,14 @@ class KvPool {
          std::unordered_map<uint64_t, int32_t> children;
      };
- 
+
 +    struct SealedCheckpoint {
 +        uint64_t tenant_ns = 0;
 +        uint64_t last_used_tick = 0;
@@ -1125,7 +1125,7 @@ index a3e29fc..5206bfe 100644
 +    std::vector<SealedCheckpoint> sealed_checkpoints_;
      std::vector<TierNode> tier_nodes_;
  };
- 
+
 diff --git a/src/engine/kv_pool_vmm.cpp b/src/engine/kv_pool_vmm.cpp
 index 3c20ffa..a7c523a 100644
 --- a/src/engine/kv_pool_vmm.cpp
@@ -1160,7 +1160,7 @@ index 535c241..e572a89 100644
 +++ b/src/engine/live.cpp
 @@ -1,5 +1,6 @@
  #include "engine/live.h"
- 
+
 +#include "core/check.h"
  #include "core/cuda_check.h"
  #include "core/heap.h"
@@ -1209,7 +1209,7 @@ index 535c241..e572a89 100644
 +        }
          aux_park_stream_ = cuda::OwnedStream::create(true);
          park_handoff_ev_ = cuda::Event::create(cudaEventDisableTiming);
- 
+
 @@ -661,6 +693,7 @@ class LiveEngine final : public Engine {
                                 "drafter does not support VMM RAM parking");
              return false;
@@ -1254,7 +1254,7 @@ index 7ed2cb2..0a929d0 100644
 +++ b/src/engine/loop.cpp
 @@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
  }
- 
+
  KvPoolConfig make_pool_config(const models::BatchSpec& spec, kv::Format kv_fmt,
 -                              tier::CacheIsolation isolation) noexcept {
 +                              tier::CacheIsolation isolation, bool has_checkpoint_tail) noexcept {
@@ -1293,7 +1293,7 @@ index 7ed2cb2..0a929d0 100644
 @@ -244,6 +248,38 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
      if (cow.is_ok && cow.is_copied) sync_slot_pages(ar.slot_id);
  }
- 
+
 +void Loop::restore_checkpoint(int32_t slot_id, const KvMatchResult& match) {
 +    const int tail_pages = match.private_prefix_pages(kv_pool_.config().page_tokens);
 +    try {
@@ -1330,12 +1330,12 @@ index 7ed2cb2..0a929d0 100644
      const Sampling& s = ar.req->sampling;
      models::SlotSampling out{};
 @@ -433,7 +469,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
- 
+
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
 -    bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
 +    bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
- 
+
      const uint64_t eff_tenant = tier::effective_tenant_ns(cfg_.cache_isolation, req->tenant_ns);
      std::optional<tier::PrefixMatch> tier_hit;
 @@ -471,9 +507,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
@@ -1349,11 +1349,11 @@ index 7ed2cb2..0a929d0 100644
      const int initial_extra_pages =
 -        tier_hit ? math::ceil_div(target_reused, page_tokens) : 1;
 +        tier_hit ? math::ceil_div(target_reused, page_tokens) : 1 + private_prefix_pages;
- 
+
      KvPoolStats ks = kv_pool_.stats();
      if (!plan::can_admit(ks, page_tokens, unmatched)) {
 @@ -504,44 +542,58 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
- 
+
      int start_pos = l1_reused;
      tier::Location reuse_location = tier::Location::host_ram;
 -    if (tier_hit) {
@@ -1423,7 +1423,7 @@ index 7ed2cb2..0a929d0 100644
 -    } else if (start_pos == 0) {
 -        runtime_.reset_slot(slot_id);
 -    }
- 
+
 -    sync_slot_pages(slot_id);
 -    if (drafter_ != nullptr) drafter_->reset_slot(slot_id, runtime_.stream());
 +        sync_slot_pages(slot_id);
@@ -1441,7 +1441,7 @@ index 7ed2cb2..0a929d0 100644
 +        req->done_cv.notify_all();
 +        return true;
 +    }
- 
+
      const std::vector<int32_t> pen_hist =
          plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
 @@ -555,6 +607,8 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
@@ -1451,11 +1451,11 @@ index 7ed2cb2..0a929d0 100644
 +    ar->neural_synced_pos = draft_prefix_restored ? start_pos : -1;
 +    ar->has_complete_draft_prefix = start_pos == 0 || draft_prefix_restored;
      ar->is_prefilling = true;
- 
+
      if (!req->billing_frozen) {
 @@ -565,10 +619,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      }
- 
+
      if (drafter_ != nullptr && start_pos > 0) {
 -        drafter_->observe_slot(
 -            slot_id, 0,
@@ -1463,7 +1463,7 @@ index 7ed2cb2..0a929d0 100644
 -            nullptr, runtime_.stream());
          ar->suffix_synced_pos = start_pos;
      }
- 
+
 @@ -623,7 +673,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      }
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
@@ -1476,7 +1476,7 @@ index 7ed2cb2..0a929d0 100644
 @@ -685,7 +735,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
      }
- 
+
 -    if (split.split_to_save > 0 && batch_spec_.checkpoint_slots > 0) {
 +    if (split.split_to_save > 0 && kv_pool_.config().checkpoint_slots > 0) {
          const std::span<const int32_t> split_prefix(
@@ -1537,7 +1537,7 @@ index ee9262f..c5780ea 100644
 +    std::function<void(int32_t checkpoint_slot, std::span<const int32_t> pages)> save_checkpoint_tail;
 +    std::function<void(int32_t checkpoint_slot, std::span<const int32_t> pages)> restore_checkpoint_tail;
  };
- 
+
  struct LoopConfig {
 @@ -138,6 +140,7 @@ class Loop {
          int kv_synced_tokens = 0;
@@ -1553,7 +1553,7 @@ index ee9262f..c5780ea 100644
          bool drafter_synced = false;
 +        bool has_complete_draft_prefix = false;
      };
- 
+
      struct PendingBatchDraft {
 @@ -269,6 +273,9 @@ class Loop {
      bool ensure_pages_for_step(std::span<const KvStepReserveRequest> reqs,
@@ -1576,7 +1576,7 @@ index dfea63f..32db8d8 100644
 +    const bool has_complete_draft_prefix = idle_slot0_.has_complete_draft_prefix;
      idle_slot0_ = {};
      if (grammar_worker_ != nullptr) grammar_worker_->cancel_slot(0);
- 
+
 @@ -173,6 +174,8 @@ bool Loop::try_admit_idle_slot0(const std::shared_ptr<Request>& req,
      active_req->kv_synced_tokens = start_pos_tokens;
      active_req->highest_saved_split = (start_pos_tokens / page_tokens) * page_tokens;
@@ -1585,7 +1585,7 @@ index dfea63f..32db8d8 100644
 +        drafter_synced && has_complete_draft_prefix;
      active_req->suffix_synced_pos = start_pos_tokens;
      active_req->is_prefilling = true;
- 
+
 @@ -1023,11 +1026,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
          const KvMatchResult match =
              kv_pool_.match_prefix(target->all_tokens, req->image_digests, req->tenant_ns);
@@ -1605,7 +1605,7 @@ index dfea63f..32db8d8 100644
 @@ -1046,35 +1051,28 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
              continue;
          }
- 
+
 +        target->slot_id = new_slot_id;
          if (new_slot_id != old_slot_id) invalidate_pending_batch_draft_slot(new_slot_id);
          const int start_pos_tokens = use_l1_match ? match.reused_tokens : 0;
@@ -1633,7 +1633,7 @@ index dfea63f..32db8d8 100644
          const std::vector<int32_t> penalty_history =
              plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
          runtime_.set_slot_modifiers(new_slot_id, req->sampling, penalty_history);
- 
+
 -        target->slot_id = new_slot_id;
          target->target_prefill_tokens = static_cast<int>(target->all_tokens.size());
          target->prefill_pos = start_pos_tokens;
@@ -1652,7 +1652,7 @@ index 90f1ea0..03ab329 100644
 @@ -265,15 +265,30 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
      return out;
  }
- 
+
 +std::size_t sealed_checkpoint_tail_bytes(const models::BatchSpec& spec, kv::Format format) noexcept {
 +    if (!kv::is_sealed(format) || spec.branch_mode != models::BranchMode::checkpointed ||
 +        spec.page_tokens <= 0) {
@@ -1700,14 +1700,14 @@ index 830698f..3aa3d3e 100644
 +    bool cache_is_enabled = true;
  };
  static_assert(std::is_trivially_copyable_v<RuntimePoolOptions>);
- 
+
  PoolPlanResult pool(const PoolPlanInput& in) noexcept;
- 
+
 +std::size_t sealed_checkpoint_tail_bytes(const models::BatchSpec& spec, kv::Format format) noexcept;
 +
  PoolPlanResult init_runtime_pool(models::ModelRuntime& runtime, draft::Drafter* drafter,
                                   const RuntimePoolOptions& opts);
- 
+
 diff --git a/src/engine/scheduler.cpp b/src/engine/scheduler.cpp
 index 6efac85..56c6590 100644
 --- a/src/engine/scheduler.cpp
@@ -1728,7 +1728,7 @@ index 6efac85..56c6590 100644
      return s;
 @@ -367,12 +367,16 @@ void Scheduler::set_max_queue(int max_queue) noexcept {
  }
- 
+
  SchedulerStats Scheduler::stats() const {
 -    std::lock_guard lock(mu_);
 -    return SchedulerStats{
@@ -1743,7 +1743,7 @@ index 6efac85..56c6590 100644
 +    if (solo) out.active = solo->snapshot(true, Clock::now());
 +    return out;
  }
- 
+
  void Scheduler::close() {
 diff --git a/src/engine/scheduler.h b/src/engine/scheduler.h
 index 88d771c..72fa48f 100644
@@ -1756,15 +1756,874 @@ index 88d771c..72fa48f 100644
 +    double decode_s = 0.0;
      bool cancel_requested = false;
  };
- 
+
 @@ -172,6 +173,7 @@ struct SchedulerStats {
      int waiting = 0;
      int running = 0;
      int max_queue = 0;
 +    std::optional<JobSnapshot> active = std::nullopt;
  };
- 
+
  class Scheduler {
+diff --git a/src/kernels/dense/gemv_common.cuh b/src/kernels/dense/gemv_common.cuh
+index 9a19198..4cc0bef 100644
+--- a/src/kernels/dense/gemv_common.cuh
++++ b/src/kernels/dense/gemv_common.cuh
+@@ -522,21 +522,25 @@ __device__ __forceinline__ void mma_q8_split_reduce(
+             const uint32_t a_op[4] = {sm.q.w[rg][sb * 8 + t], sm.q.w[rg + 8][sb * 8 + t],
+                                       sm.q.w[rg][sb * 8 + 4 + t], sm.q.w[rg + 8][sb * 8 + 4 + t]};
+             const uint32_t b0 =
+-                (rg < M)
+-                    ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
+-                    : 0u;
+-            const uint32_t b1 =
+                 (rg < M) ? static_cast<uint32_t>(
+-                               __ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
++                               pdl_load_gpu_relaxed_i32(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
++                         : 0u;
++            const uint32_t b1 =
++                (rg < M) ? static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(
++                               q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
+                          : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+             mma_m16n8k32_s8(d_int, a_op, b0, b1);
+             const float d_a = sm.q.d[rg][sb];
+             const float d_b = sm.q.d[rg + 8][sb];
+             const float xd0 =
+-                (2 * t < M) ? __ldg(q8_ds + (2 * t) * nblocks + blk_base + sb).x : 0.0f;
++                (2 * t < M)
++                    ? pdl_load_gpu_relaxed_f32x2(q8_ds + (2 * t) * nblocks + blk_base + sb).x
++                    : 0.0f;
+             const float xd1 =
+-                (2 * t + 1 < M) ? __ldg(q8_ds + (2 * t + 1) * nblocks + blk_base + sb).x : 0.0f;
++                (2 * t + 1 < M)
++                    ? pdl_load_gpu_relaxed_f32x2(q8_ds + (2 * t + 1) * nblocks + blk_base + sb).x
++                    : 0.0f;
+             acc[0] = fmaf(d_a * xd0, static_cast<float>(d_int[0]), acc[0]);
+             acc[1] = fmaf(d_a * xd1, static_cast<float>(d_int[1]), acc[1]);
+             acc[2] = fmaf(d_b * xd0, static_cast<float>(d_int[2]), acc[2]);
+diff --git a/src/kernels/dense/gemv_dp4a.cu b/src/kernels/dense/gemv_dp4a.cu
+index 286209f..27dec2b 100644
+--- a/src/kernels/dense/gemv_dp4a.cu
++++ b/src/kernels/dense/gemv_dp4a.cu
+@@ -605,16 +605,15 @@ gemv_mma_q8_split_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
+ template <weights::DenseFormat Fmt, int M, int Chunks, class Epi, bool Gather, l2::Evict Evict>
+ void launch_mma_cpasync(dim3 grid, bool use_pdl, cudaStream_t stream, const weights::Dense& w,
+                         const Q8ScratchDev& q8, Epi epi) {
+-    (void)use_pdl;
+     if constexpr (Fmt == weights::DenseFormat::q5_k) {
+         constexpr auto k_fn = gemv_mma_q5k_cpasync_kernel<M, Chunks, Epi, Gather, Evict>;
+         set_smem_carveout_once(k_fn, 100);
+-        launch_dense(k_fn, grid, Chunks * 128, 0, 1, false, false, stream, w, q8.qs, q8.ds, 0u,
++        launch_dense(k_fn, grid, Chunks * 128, 0, 1, false, use_pdl, stream, w, q8.qs, q8.ds, 0u,
+                      epi);
+     } else {
+         constexpr auto k_fn = gemv_mma_q6k_cpasync_kernel<M, Chunks, Epi, Gather, Evict>;
+         set_smem_carveout_once(k_fn, 100);
+-        launch_dense(k_fn, grid, Chunks * 128, 0, 1, false, false, stream, w, q8.qs, q8.ds, 0u,
++        launch_dense(k_fn, grid, Chunks * 128, 0, 1, false, use_pdl, stream, w, q8.qs, q8.ds, 0u,
+                      epi);
+     }
+ }
+@@ -633,8 +632,7 @@ void launch_mma_q5q6_fmt(const weights::Dense& w, const Q8ScratchDev& q8, int sm
+         }
+         return;
+     }
+-    (void)use_pdl;
+-    launch_dense(gemv_mma_q5q6_kernel<Fmt, M, Epi, Gather, Evict>, grid, 128, 0, 1, false, false,
++    launch_dense(gemv_mma_q5q6_kernel<Fmt, M, Epi, Gather, Evict>, grid, 128, 0, 1, false, use_pdl,
+                  stream, w, q8.qs, q8.ds, 0u, epi);
+ }
+
+@@ -657,11 +655,10 @@ bool try_launch_mma_q8_split(const weights::Dense& w, const Q8ScratchDev& q8, bo
+             return true;
+         }
+     }
+-    (void)use_pdl;
+     if (n_tiles >= 64) {
+         const dim3 grid(static_cast<unsigned>(n_tiles));
+         launch_dense(gemv_mma_q8_split_kernel<M, 1, Epi, Gather, Evict>, grid, 128, 0, 1, false,
+-                     false, stream, w, q8.qs, q8.ds, nullptr, nullptr, 0u, epi);
++                     use_pdl, stream, w, q8.qs, q8.ds, nullptr, nullptr, 0u, epi);
+         return true;
+     }
+     return false;
+@@ -670,13 +667,12 @@ bool try_launch_mma_q8_split(const weights::Dense& w, const Q8ScratchDev& q8, bo
+ template <int M, int WarpsPerRow, class Epi, l2::Evict Evict>
+ void launch_dp4a_gemv_wpr(const weights::Dense& w, const Q8ScratchDev& q8, bool use_pdl,
+                           cudaStream_t stream, Epi epi) {
+-    (void)use_pdl;
+     constexpr int k_rpc = 8 / WarpsPerRow;
+     const dim3 grid(static_cast<unsigned>((w.rows + k_rpc - 1) / k_rpc));
+     dispatch_dp4a_format(w.format, "dense: unsupported dp4a format", [&](auto fmt_tag) {
+         constexpr weights::DenseFormat k_fmt = std::decay_t<decltype(fmt_tag)>::value;
+         launch_dense(gemv_dp4a_kernel<k_fmt, M, WarpsPerRow, Epi, Evict>, grid, 256, 0, 1, false,
+-                     false, stream, w, q8.qs, q8.ds, 0u, epi);
++                     use_pdl, stream, w, q8.qs, q8.ds, 0u, epi);
+     });
+ }
+
+diff --git a/src/kernels/dense/gemv_swiglu.cu b/src/kernels/dense/gemv_swiglu.cu
+index ee1e0bf..8a22cf2 100644
+--- a/src/kernels/dense/gemv_swiglu.cu
++++ b/src/kernels/dense/gemv_swiglu.cu
+@@ -339,13 +339,12 @@ template <int M, int WarpsPerRow, l2::Evict Evict>
+ void launch_swiglu_dp4a_wpr(const weights::Dense& w_gate, const weights::Dense& w_up,
+                             const Q8ScratchDev& q8, uint16_t* out_u16, bool use_pdl,
+                             cudaStream_t stream) {
+-    (void)use_pdl;
+     constexpr int k_rpc = 4 / WarpsPerRow;
+     const dim3 grid(static_cast<unsigned>((w_gate.rows + k_rpc - 1) / k_rpc));
+     dispatch_dp4a_format(w_gate.format, "dense: unsupported dp4a format", [&](auto fmt_tag) {
+         constexpr weights::DenseFormat k_fmt = std::decay_t<decltype(fmt_tag)>::value;
+         launch_dense(gemv_swiglu_dp4a_kernel<k_fmt, M, WarpsPerRow, Evict>, grid, 256, 0, 1, false,
+-                     false, stream, w_gate, w_up, q8.qs, q8.ds, out_u16, 0u);
++                     use_pdl, stream, w_gate, w_up, q8.qs, q8.ds, out_u16, 0u);
+     });
+ }
+
+diff --git a/src/kernels/dense/weight_tile_dp4a.cuh b/src/kernels/dense/weight_tile_dp4a.cuh
+index 79b23e8..d7aba47 100644
+--- a/src/kernels/dense/weight_tile_dp4a.cuh
++++ b/src/kernels/dense/weight_tile_dp4a.cuh
+@@ -4,6 +4,7 @@
+ #include "kernels/common/convert.cuh"
+ #include "kernels/common/l2.cuh"
+ #include "kernels/common/mma.cuh"
++#include "kernels/common/pdl.cuh"
+ #include "kernels/common/quant_blocks.cuh"
+ #include "kernels/common/quant_decode.cuh"
+ #include "seppia/weights.h"
+@@ -203,9 +204,10 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+ #pragma unroll
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b = static_cast<std::size_t>(m) * nblocks + blk_base + sb;
+-            const int2 xq = __ldg(reinterpret_cast<const int2*>(q8_qs + b * 8) + q);
++            const int2 xq =
++                pdl_load_gpu_relaxed_i32x2(reinterpret_cast<const int2*>(q8_qs + b * 8) + q);
+             const int32_t dp = __dp4a(q1, xq.y, __dp4a(q0, xq.x, 0));
+-            acc[m] = fmaf(d * __ldg(q8_ds + b).x, static_cast<float>(dp), acc[m]);
++            acc[m] = fmaf(d * pdl_load_gpu_relaxed_f32x2(q8_ds + b).x, static_cast<float>(dp), acc[m]);
+         }
+     } else if constexpr (Fmt == F::q2_k) {
+         const auto* ptr_u32 = reinterpret_cast<const uint32_t*>(
+@@ -237,16 +239,16 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b0 = static_cast<std::size_t>(m) * nblocks + blk_base + sb0;
+             const std::size_t b1 = static_cast<std::size_t>(m) * nblocks + blk_base + sb1;
+-            const int32_t x0 = __ldg(q8_qs + b0 * 8 + g);
+-            const int32_t x1 = __ldg(q8_qs + b1 * 8 + g);
++            const int32_t x0 = pdl_load_gpu_relaxed_i32(q8_qs + b0 * 8 + g);
++            const int32_t x1 = pdl_load_gpu_relaxed_i32(q8_qs + b1 * 8 + g);
+             const int32_t dp0 = __dp4a(q0, x0, 0);
+             const int32_t su0 = __dp4a(0x01010101, x0, 0);
+             const int32_t dp1 = __dp4a(q1, x1, 0);
+             const int32_t su1 = __dp4a(0x01010101, x1, 0);
+-            acc[m] = fmaf(__ldg(q8_ds + b0).x,
++            acc[m] = fmaf(pdl_load_gpu_relaxed_f32x2(q8_ds + b0).x,
+                           fmaf(ds0, static_cast<float>(dp0), -dm0 * static_cast<float>(su0)),
+                           acc[m]);
+-            acc[m] = fmaf(__ldg(q8_ds + b1).x,
++            acc[m] = fmaf(pdl_load_gpu_relaxed_f32x2(q8_ds + b1).x,
+                           fmaf(ds1, static_cast<float>(dp1), -dm1 * static_cast<float>(su1)),
+                           acc[m]);
+         }
+@@ -298,10 +300,10 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b0 = static_cast<std::size_t>(m) * nblocks + blk_base + sb0;
+             const std::size_t b1 = static_cast<std::size_t>(m) * nblocks + blk_base + sb1;
+-            const int32_t dp0 = __dp4a(q0, __ldg(q8_qs + b0 * 8 + g), 0);
+-            const int32_t dp1 = __dp4a(q1, __ldg(q8_qs + b1 * 8 + g), 0);
+-            acc[m] = fmaf(ds0 * __ldg(q8_ds + b0).x, static_cast<float>(dp0), acc[m]);
+-            acc[m] = fmaf(ds1 * __ldg(q8_ds + b1).x, static_cast<float>(dp1), acc[m]);
++            const int32_t dp0 = __dp4a(q0, pdl_load_gpu_relaxed_i32(q8_qs + b0 * 8 + g), 0);
++            const int32_t dp1 = __dp4a(q1, pdl_load_gpu_relaxed_i32(q8_qs + b1 * 8 + g), 0);
++            acc[m] = fmaf(ds0 * pdl_load_gpu_relaxed_f32x2(q8_ds + b0).x, static_cast<float>(dp0), acc[m]);
++            acc[m] = fmaf(ds1 * pdl_load_gpu_relaxed_f32x2(q8_ds + b1).x, static_cast<float>(dp1), acc[m]);
+         }
+     } else if constexpr (Fmt == F::q4_k || Fmt == F::q5_k) {
+         constexpr std::size_t k_blk_bytes =
+@@ -345,10 +347,10 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b_lo = static_cast<std::size_t>(m) * nblocks + blk_base + sb_lo;
+             const std::size_t b_hi = static_cast<std::size_t>(m) * nblocks + blk_base + sb_hi;
+-            const int32_t dp_lo = __dp4a(q_lo, __ldg(q8_qs + b_lo * 8 + g), 0);
+-            const int32_t dp_hi = __dp4a(q_hi, __ldg(q8_qs + b_hi * 8 + g), 0);
+-            const float2 xd_lo = __ldg(q8_ds + b_lo);
+-            const float2 xd_hi = __ldg(q8_ds + b_hi);
++            const int32_t dp_lo = __dp4a(q_lo, pdl_load_gpu_relaxed_i32(q8_qs + b_lo * 8 + g), 0);
++            const int32_t dp_hi = __dp4a(q_hi, pdl_load_gpu_relaxed_i32(q8_qs + b_hi * 8 + g), 0);
++            const float2 xd_lo = pdl_load_gpu_relaxed_f32x2(q8_ds + b_lo);
++            const float2 xd_hi = pdl_load_gpu_relaxed_f32x2(q8_ds + b_hi);
+             acc[m] = fmaf(ds_lo * xd_lo.x, static_cast<float>(dp_lo), acc[m]);
+             acc[m] = fmaf(ds_hi * xd_hi.x, static_cast<float>(dp_hi), acc[m]);
+             if (g == 0) {
+@@ -392,10 +394,10 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b_lo = static_cast<std::size_t>(m) * nblocks + blk_base + sb_lo;
+             const std::size_t b_hi = static_cast<std::size_t>(m) * nblocks + blk_base + sb_hi;
+-            const int32_t dp_lo = __dp4a(q_lo, __ldg(q8_qs + b_lo * 8 + g), 0);
+-            const int32_t dp_hi = __dp4a(q_hi, __ldg(q8_qs + b_hi * 8 + g), 0);
+-            acc[m] = fmaf(ds_lo * __ldg(q8_ds + b_lo).x, static_cast<float>(dp_lo), acc[m]);
+-            acc[m] = fmaf(ds_hi * __ldg(q8_ds + b_hi).x, static_cast<float>(dp_hi), acc[m]);
++            const int32_t dp_lo = __dp4a(q_lo, pdl_load_gpu_relaxed_i32(q8_qs + b_lo * 8 + g), 0);
++            const int32_t dp_hi = __dp4a(q_hi, pdl_load_gpu_relaxed_i32(q8_qs + b_hi * 8 + g), 0);
++            acc[m] = fmaf(ds_lo * pdl_load_gpu_relaxed_f32x2(q8_ds + b_lo).x, static_cast<float>(dp_lo), acc[m]);
++            acc[m] = fmaf(ds_hi * pdl_load_gpu_relaxed_f32x2(q8_ds + b_hi).x, static_cast<float>(dp_hi), acc[m]);
+         }
+     } else if constexpr (Fmt == F::iq4_xs) {
+         const auto* ptr_u32 = reinterpret_cast<const uint32_t*>(
+@@ -417,9 +419,9 @@ __device__ __forceinline__ void dot256_dp4a(const weights::Dense& w, int phys_ro
+ #pragma unroll
+         for (int m = 0; m < M; ++m) {
+             const std::size_t b = static_cast<std::size_t>(m) * nblocks + blk_base + ib;
+-            const int32_t dp = __dp4a(q_hi, __ldg(q8_qs + b * 8 + g + 4),
+-                                      __dp4a(q_lo, __ldg(q8_qs + b * 8 + g), 0));
+-            acc[m] = fmaf(dl * __ldg(q8_ds + b).x, static_cast<float>(dp), acc[m]);
++            const int32_t dp = __dp4a(q_hi, pdl_load_gpu_relaxed_i32(q8_qs + b * 8 + g + 4),
++                                      __dp4a(q_lo, pdl_load_gpu_relaxed_i32(q8_qs + b * 8 + g), 0));
++            acc[m] = fmaf(dl * pdl_load_gpu_relaxed_f32x2(q8_ds + b).x, static_cast<float>(dp), acc[m]);
+         }
+     } else if constexpr (Fmt == F::q4_1) {
+         const auto* rp = static_cast<const uint8_t*>(w.data) +
+@@ -483,12 +485,12 @@ __device__ __forceinline__ void dot512_q8_0_split(const weights::Dense& w, int p
+ #pragma unroll
+     for (int m = 0; m < M; ++m) {
+         const std::size_t b = static_cast<std::size_t>(m) * nblocks + blk_base + sb;
+-        const uint4 xq = __ldg(reinterpret_cast<const uint4*>(q8_qs + b * 8) + half);
++        const uint4 xq = pdl_load_gpu_relaxed_u4(reinterpret_cast<const uint4*>(q8_qs + b * 8) + half);
+         int32_t dp = __dp4a(static_cast<int32_t>(qw.x), static_cast<int32_t>(xq.x), 0);
+         dp = __dp4a(static_cast<int32_t>(qw.y), static_cast<int32_t>(xq.y), dp);
+         dp = __dp4a(static_cast<int32_t>(qw.z), static_cast<int32_t>(xq.z), dp);
+         dp = __dp4a(static_cast<int32_t>(qw.w), static_cast<int32_t>(xq.w), dp);
+-        acc[m] = fmaf(d * __ldg(q8_ds + b).x, static_cast<float>(dp), acc[m]);
++        acc[m] = fmaf(d * pdl_load_gpu_relaxed_f32x2(q8_ds + b).x, static_cast<float>(dp), acc[m]);
+     }
+ }
+
+@@ -583,21 +585,26 @@ __device__ __forceinline__ void mma_q5k_smem_block(
+     auto do_sb = [&](int sb, uint32_t a0, uint32_t b0w, uint32_t a1, uint32_t b1w) {
+         const uint32_t a_op[4] = {a0, b0w, a1, b1w};
+         const uint32_t x0 =
+-            (rg < M) ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
++            (rg < M) ? static_cast<uint32_t>(
++                           pdl_load_gpu_relaxed_i32(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
+                      : 0u;
+         const uint32_t x1 =
+             (rg < M)
+-                ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
++                ? static_cast<uint32_t>(
++                      pdl_load_gpu_relaxed_i32(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
+                 : 0u;
+         int32_t d_int[4] = {0, 0, 0, 0};
+         mma_m16n8k32_s8(d_int, a_op, x0, x1);
+         uint32_t sca = 0u, mna = 0u, scb = 0u, mnb = 0u;
+         decode_k4_fast(sb, ha.y, ha.z, ha.w, sca, mna);
+         decode_k4_fast(sb, hb.y, hb.z, hb.w, scb, mnb);
+-        const float2 xd0 = (2 * t < M) ? __ldg(q8_ds + (2 * t) * nblocks + blk_base + sb)
+-                                       : make_float2(0.0f, 0.0f);
+-        const float2 xd1 = (2 * t + 1 < M) ? __ldg(q8_ds + (2 * t + 1) * nblocks + blk_base + sb)
+-                                           : make_float2(0.0f, 0.0f);
++        const float2 xd0 = (2 * t < M)
++                               ? pdl_load_gpu_relaxed_f32x2(q8_ds + (2 * t) * nblocks + blk_base + sb)
++                               : make_float2(0.0f, 0.0f);
++        const float2 xd1 =
++            (2 * t + 1 < M)
++                ? pdl_load_gpu_relaxed_f32x2(q8_ds + (2 * t + 1) * nblocks + blk_base + sb)
++                : make_float2(0.0f, 0.0f);
+         acc[0] = fmaf((dma.x * static_cast<float>(sca)) * xd0.x, static_cast<float>(d_int[0]),
+                       fmaf(-(dma.y * static_cast<float>(mna)), xd0.y, acc[0]));
+         acc[1] = fmaf((dma.x * static_cast<float>(sca)) * xd1.x, static_cast<float>(d_int[1]),
+@@ -649,7 +656,8 @@ __device__ __forceinline__ void mma_q6k_smem_block(
+             const uint32_t a_op[4] = {wa0, wb0, 0u, 0u};
+             const uint32_t bx =
+                 (rg < M)
+-                    ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
++                    ? static_cast<uint32_t>(
++                          pdl_load_gpu_relaxed_i32(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
+                     : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+             mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+@@ -661,8 +669,8 @@ __device__ __forceinline__ void mma_q6k_smem_block(
+         {
+             const uint32_t a_op[4] = {wa1, wb1, 0u, 0u};
+             const uint32_t bx =
+-                (rg < M) ? static_cast<uint32_t>(
+-                               __ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
++                (rg < M) ? static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(
++                               q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
+                          : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+             mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+@@ -744,18 +752,22 @@ __device__ __forceinline__ void mma_q5k_smem_block_tiled(
+             const int m1 = m0 + 1;
+             const uint32_t x0 =
+                 (mr < m_rem)
+-                    ? static_cast<uint32_t>(__ldg(q8_qs + (mr * nblocks + blk_base + sb) * 8 + t))
++                    ? static_cast<uint32_t>(
++                          pdl_load_gpu_relaxed_i32(q8_qs + (mr * nblocks + blk_base + sb) * 8 + t))
+                     : 0u;
+             const uint32_t x1 =
+-                (mr < m_rem) ? static_cast<uint32_t>(
+-                                   __ldg(q8_qs + (mr * nblocks + blk_base + sb) * 8 + 4 + t))
+-                             : 0u;
++                (mr < m_rem)
++                    ? static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(
++                          q8_qs + (mr * nblocks + blk_base + sb) * 8 + 4 + t))
++                    : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+             mma_m16n8k32_s8(d_int, a_op, x0, x1);
+-            const float2 xd0 = (m0 < m_rem) ? __ldg(q8_ds + m0 * nblocks + blk_base + sb)
+-                                            : make_float2(0.0f, 0.0f);
+-            const float2 xd1 = (m1 < m_rem) ? __ldg(q8_ds + m1 * nblocks + blk_base + sb)
+-                                            : make_float2(0.0f, 0.0f);
++            const float2 xd0 =
++                (m0 < m_rem) ? pdl_load_gpu_relaxed_f32x2(q8_ds + m0 * nblocks + blk_base + sb)
++                             : make_float2(0.0f, 0.0f);
++            const float2 xd1 =
++                (m1 < m_rem) ? pdl_load_gpu_relaxed_f32x2(q8_ds + m1 * nblocks + blk_base + sb)
++                             : make_float2(0.0f, 0.0f);
+             acc[mt][0] = fmaf(sa * xd0.x, static_cast<float>(d_int[0]),
+                               fmaf(ma, xd0.y, acc[mt][0]));
+             acc[mt][1] = fmaf(sa * xd1.x, static_cast<float>(d_int[1]),
+@@ -812,13 +824,15 @@ __device__ __forceinline__ void mma_q6k_smem_block_tiled(
+             const int m0 = m_off + 2 * t;
+             const int m1 = m0 + 1;
+             const float xd0 =
+-                (m0 < m_rem) ? __ldg(q8_ds + m0 * nblocks + blk_base + sb).x : 0.0f;
++                (m0 < m_rem) ? pdl_load_gpu_relaxed_f32x2(q8_ds + m0 * nblocks + blk_base + sb).x
++                             : 0.0f;
+             const float xd1 =
+-                (m1 < m_rem) ? __ldg(q8_ds + m1 * nblocks + blk_base + sb).x : 0.0f;
++                (m1 < m_rem) ? pdl_load_gpu_relaxed_f32x2(q8_ds + m1 * nblocks + blk_base + sb).x
++                             : 0.0f;
+             {
+                 const uint32_t bx =
+-                    (mr < m_rem) ? static_cast<uint32_t>(
+-                                       __ldg(q8_qs + (mr * nblocks + blk_base + sb) * 8 + t))
++                    (mr < m_rem) ? static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(
++                                       q8_qs + (mr * nblocks + blk_base + sb) * 8 + t))
+                                  : 0u;
+                 int32_t d_int[4] = {0, 0, 0, 0};
+                 mma_m16n8k32_s8(d_int, a_op0, bx, 0u);
+@@ -829,8 +843,8 @@ __device__ __forceinline__ void mma_q6k_smem_block_tiled(
+             }
+             {
+                 const uint32_t bx =
+-                    (mr < m_rem) ? static_cast<uint32_t>(
+-                                       __ldg(q8_qs + (mr * nblocks + blk_base + sb) * 8 + 4 + t))
++                    (mr < m_rem) ? static_cast<uint32_t>(pdl_load_gpu_relaxed_i32(
++                                       q8_qs + (mr * nblocks + blk_base + sb) * 8 + 4 + t))
+                                  : 0u;
+                 int32_t d_int[4] = {0, 0, 0, 0};
+                 mma_m16n8k32_s8(d_int, a_op1, bx, 0u);
+diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
+index 8e664dd..499fb8f 100644
+--- a/src/kernels/moe/decode_formats.cuh
++++ b/src/kernels/moe/decode_formats.cuh
+@@ -812,20 +812,14 @@ __device__ __forceinline__ float dot_e2m1x8_bf16u4(uint32_t w, uint4 xv, float a
+     return dot_f32x8_bf16u4(wf, xv, acc);
+ }
+
+-__device__ __forceinline__ float dot_nvfp4_chunk_u4(uint4 q, uint16_t s16, uint4 x0, uint4 x1,
+-                                                    uint4 x2, uint4 x3) {
+-    const float2 sf = fp8x::e4m3x2_to_f32x2(s16);
+-    float acc0 = dot_e2m1x8_bf16u4(q.x, x0, 0.0f);
+-    acc0 = dot_e2m1x8_bf16u4(q.y, x1, acc0);
+-    float acc1 = dot_e2m1x8_bf16u4(q.z, x2, 0.0f);
+-    acc1 = dot_e2m1x8_bf16u4(q.w, x3, acc1);
+-    return fmaf(sf.x, acc0, sf.y * acc1);
+-}
+-
+ __device__ __forceinline__ float dot_nvfp4_chunk_const(uint4 q, uint16_t s16,
+                                                        const uint16_t* xptr) {
+-    const auto* xp = reinterpret_cast<const uint4*>(xptr);
+-    return dot_nvfp4_chunk_u4(q, s16, __ldg(xp + 0), __ldg(xp + 1), __ldg(xp + 2), __ldg(xp + 3));
++    const float2 sf = fp8x::e4m3x2_to_f32x2(s16);
++    float acc0 = dot_e2m1x8_bf16u4(q.x, pdl_load_gpu_relaxed_u4(xptr + 0), 0.0f);
++    acc0 = dot_e2m1x8_bf16u4(q.y, pdl_load_gpu_relaxed_u4(xptr + 8), acc0);
++    float acc1 = dot_e2m1x8_bf16u4(q.z, pdl_load_gpu_relaxed_u4(xptr + 16), 0.0f);
++    acc1 = dot_e2m1x8_bf16u4(q.w, pdl_load_gpu_relaxed_u4(xptr + 24), acc1);
++    return fmaf(sf.x, acc0, sf.y * acc1);
+ }
+
+ __device__ __forceinline__ void unpack_e4m3x8_f32(uint2 q, float (&wf)[8]) {
+@@ -866,31 +860,24 @@ __device__ __forceinline__ void load_stream_u32_16(uint32_t* dst, const void* sr
+     }
+ }
+
+-__device__ __forceinline__ float dot_mxfp8_u4_bf16_vals(uint4 q, uint8_t s8, uint4 x0, uint4 x1) {
++__device__ __forceinline__ float dot_mxfp8_u4_bf16(uint4 q, uint8_t s8, const uint16_t* xptr) {
+     float wf[8];
+     unpack_e4m3x8_f32(make_uint2(q.x, q.y), wf);
+-    float acc = dot_f32x8_bf16u4(wf, x0, 0.0f);
++    float acc = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr), 0.0f);
+     unpack_e4m3x8_f32(make_uint2(q.z, q.w), wf);
+-    acc = dot_f32x8_bf16u4(wf, x1, acc);
++    acc = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr + 8), acc);
+     return acc * e8m0_to_f32(s8);
+ }
+
+-__device__ __forceinline__ float dot_mxfp8_u4_bf16(uint4 q, uint8_t s8, const uint16_t* xptr) {
+-    const auto* xp = reinterpret_cast<const uint4*>(xptr);
+-    return dot_mxfp8_u4_bf16_vals(q, s8, __ldg(xp + 0), __ldg(xp + 1));
+-}
+-
+ __device__ __forceinline__ float2 dot_mxfp8_u4_bf16_2(uint4 q, uint8_t s8, const uint16_t* xptr0,
+                                                       const uint16_t* xptr1) {
+-    const auto* xp0 = reinterpret_cast<const uint4*>(xptr0);
+-    const auto* xp1 = reinterpret_cast<const uint4*>(xptr1);
+     float wf[8];
+     unpack_e4m3x8_f32(make_uint2(q.x, q.y), wf);
+-    float a = dot_f32x8_bf16u4(wf, __ldg(xp0 + 0), 0.0f);
+-    float b = dot_f32x8_bf16u4(wf, __ldg(xp1 + 0), 0.0f);
++    float a = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr0), 0.0f);
++    float b = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr1), 0.0f);
+     unpack_e4m3x8_f32(make_uint2(q.z, q.w), wf);
+-    a = dot_f32x8_bf16u4(wf, __ldg(xp0 + 1), a);
+-    b = dot_f32x8_bf16u4(wf, __ldg(xp1 + 1), b);
++    a = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr0 + 8), a);
++    b = dot_f32x8_bf16u4(wf, pdl_load_gpu_relaxed_u4(xptr1 + 8), b);
+     const float sc = e8m0_to_f32(s8);
+     return make_float2(a * sc, b * sc);
+ }
+diff --git a/src/kernels/moe/down_fast_mma.cuh b/src/kernels/moe/down_fast_mma.cuh
+index 4b19922..b06fdd9 100644
+--- a/src/kernels/moe/down_fast_mma.cuh
++++ b/src/kernels/moe/down_fast_mma.cuh
+@@ -446,13 +446,13 @@ inline void launch_down_fast_impl(const uint16_t* act, int m, const int32_t* idx
+                         moe_down_m1_stream_nvfp4_kernel<kH, kI, 4,
+                                                         std::decay_t<decltype(evict_c)>::value,
+                                                         std::decay_t<decltype(pipe_c)>::value>,
+-                        dim3(kH / 4), dim3(128), 0, stream, false,
++                        dim3(kH / 4), dim3(128), 0, stream, enable_pdl,
+                         act, idx, wts, w, sc, wf, conv_w, conv_state, out, conv_hist));
+                 });
+             } else if constexpr (k_fmt == 1 && kI == 1152) {
+                 CUDA_CHECK(pdl_launch(
+                     moe_down_m1_stream2_mxfp8_kernel<std::decay_t<decltype(evict_c)>::value>,
+-                    dim3(kH / 2), dim3(128), 0, stream, false, act, idx, wts, w, sc, conv_w,
++                    dim3(kH / 2), dim3(128), 0, stream, enable_pdl, act, idx, wts, w, sc, conv_w,
+                     conv_state, out, conv_hist));
+             } else {
+                 if constexpr (k_fmt == 2 && (kI % 512) == 0 && (kH % 4) == 0) {
+@@ -501,7 +501,7 @@ inline void launch_down_fast_impl(const uint16_t* act, int m, const int32_t* idx
+                     moe_down_multi_stream_mxfp8_kernel<2304, 1152, 128,
+                                                        std::decay_t<decltype(evict_c)>::value,
+                                                        Tree>,
+-                    dim3(kH / 2), dim3(128), 0, stream, false, act, idx, wts, w, sc, m, conv_w,
++                    dim3(kH / 2), dim3(128), 0, stream, enable_pdl, act, idx, wts, w, sc, m, conv_w,
+                     conv_state, out, conv_hist, tree_mask));
+                 return;
+             }
+diff --git a/src/kernels/moe/down_fast_stream.cuh b/src/kernels/moe/down_fast_stream.cuh
+index 9313f38..9866fca 100644
+--- a/src/kernels/moe/down_fast_stream.cuh
++++ b/src/kernels/moe/down_fast_stream.cuh
+@@ -57,7 +57,8 @@ moe_down_m1_stream_nvfp4_kernel(const uint16_t* __restrict__ act, const int32_t*
+     const int tile = static_cast<int>(blockIdx.x);
+     const uint64_t wpol = l2::policy<E>();
+
+-    const int e = __ldg(idx + exp_slot);
++    // idx is read before pdl_wait because router completed before moe_up triggered dependents.
++    const int e = pdl_load_gpu_relaxed_i32(idx + exp_slot);
+     const float factor = ld_ro_weight_f32(wfactor + e);
+     const std::size_t row_base =
+         static_cast<std::size_t>(e) * k_r + static_cast<std::size_t>(tile) * kRows;
+@@ -500,7 +501,7 @@ moe_down_m1_stream2_mxfp8_kernel(const uint16_t* __restrict__ act, const int32_t
+     const int tile = static_cast<int>(blockIdx.x);
+     const uint64_t wpol = l2::policy<E>();
+
+-    const int e = __ldg(idx + exp_slot);
++    const int e = pdl_load_gpu_relaxed_i32(idx + exp_slot);
+     const std::size_t row_base =
+         static_cast<std::size_t>(e) * k_r + static_cast<std::size_t>(tile) * k_rows;
+     const uint8_t* wbase = w + row_base * k_cb;
+diff --git a/src/kernels/moe/down_kquant.cu b/src/kernels/moe/down_kquant.cu
+index cc6f9b9..b212d9d 100644
+--- a/src/kernels/moe/down_kquant.cu
++++ b/src/kernels/moe/down_kquant.cu
+@@ -83,7 +83,7 @@ moe_down_kquant_m1_direct_kernel(const uint16_t* __restrict__ act, const int32_t
+     const uint64_t pol = l2::policy<E>();
+
+     auto load_slot = [&](int slot) {
+-        const int e = __ldg(idx + slot);
++        const int e = pdl_load_gpu_relaxed_i32(idx + slot);
+         const std::size_t row = static_cast<std::size_t>(e) * kH + row_off;
+         return load_sb256_raw_8l<k_fmt, E>(w + row * k_rb, sb, l8, pol);
+     };
+@@ -104,7 +104,7 @@ moe_down_kquant_m1_direct_kernel(const uint16_t* __restrict__ act, const int32_t
+         dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 2);
+         dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 1);
+         if (l16 == 0) {
+-            acc = __fadd_rn(acc, __fmul_rn(__ldg(wts + slot), round_bf16(dot)));
++            acc = __fadd_rn(acc, __fmul_rn(pdl_load_gpu_relaxed_f32(wts + slot), round_bf16(dot)));
+         }
+     }
+     acc = __fadd_rn(acc, __shfl_xor_sync(0xFFFFFFFFu, acc, 16));
+@@ -557,18 +557,24 @@ moe_down_kquant_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs,
+                             a_op[3] |= q5k_hi_bit(qh1_u32[4 + t], sidx);
+                         }
+                         const uint32_t x0 =
+-                            (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + t) : 0u;
++                            (sl_g >= 0) ? pdl_load_gpu_relaxed_u32(
++                                              q8_qs + (sl_g * 16 + sub_global) * 8 + t)
++                                        : 0u;
+                         const uint32_t x1 =
+-                            (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t) : 0u;
++                            (sl_g >= 0) ? pdl_load_gpu_relaxed_u32(
++                                              q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t)
++                                        : 0u;
+                         int32_t d_int[4] = {0, 0, 0, 0};
+                         mma_m16n8k32_s8(d_int, a_op, x0, x1);
+                         float d0, mn0, d1, mn1;
+                         decode_q4k_subblock(h0, sidx, dm0, d0, mn0);
+                         decode_q4k_subblock(h1, sidx, dm1, d1, mn1);
+-                        const float2 xd0 = (sl_c0 >= 0) ? __ldg(q8_ds + sl_c0 * 16 + sub_global)
+-                                                        : make_float2(0, 0);
+-                        const float2 xd1 = (sl_c1 >= 0) ? __ldg(q8_ds + sl_c1 * 16 + sub_global)
+-                                                        : make_float2(0, 0);
++                        const float2 xd0 =
++                            (sl_c0 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c0 * 16 + sub_global)
++                                         : make_float2(0, 0);
++                        const float2 xd1 =
++                            (sl_c1 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c1 * 16 + sub_global)
++                                         : make_float2(0, 0);
+                         acc[0] =
+                             fmaf(d0 * xd0.x, static_cast<float>(d_int[0]), fmaf(mn0, xd0.y, acc[0]));
+                         acc[1] =
+@@ -605,9 +611,13 @@ moe_down_kquant_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs,
+                         static_cast<uint32_t>(iq4nl_decode4_nibbles((w1 >> 4) & 0x0F0F0F0Fu)),
+                     };
+                     const uint32_t x0 =
+-                        (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + t) : 0u;
++                        (sl_g >= 0)
++                            ? pdl_load_gpu_relaxed_u32(q8_qs + (sl_g * 16 + sub_global) * 8 + t)
++                            : 0u;
+                     const uint32_t x1 =
+-                        (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t) : 0u;
++                        (sl_g >= 0)
++                            ? pdl_load_gpu_relaxed_u32(q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t)
++                            : 0u;
+                     int32_t d_int[4] = {0, 0, 0, 0};
+                     mma_m16n8k32_s8(d_int, a_op, x0, x1);
+                     const int ls0 = static_cast<int>(((hy0 >> (4 * sidx)) & 0x0Fu) |
+@@ -616,10 +626,12 @@ moe_down_kquant_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs,
+                                                      (((sh1 >> (2 * sidx)) & 3u) << 4));
+                     const float d0 = d0_sup * static_cast<float>(ls0 - 32);
+                     const float d1 = d1_sup * static_cast<float>(ls1 - 32);
+-                    const float2 xd0 = (sl_c0 >= 0) ? __ldg(q8_ds + sl_c0 * 16 + sub_global)
+-                                                    : make_float2(0, 0);
+-                    const float2 xd1 = (sl_c1 >= 0) ? __ldg(q8_ds + sl_c1 * 16 + sub_global)
+-                                                    : make_float2(0, 0);
++                    const float2 xd0 =
++                        (sl_c0 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c0 * 16 + sub_global)
++                                     : make_float2(0, 0);
++                    const float2 xd1 =
++                        (sl_c1 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c1 * 16 + sub_global)
++                                     : make_float2(0, 0);
+                     acc[0] = fmaf(d0 * xd0.x, static_cast<float>(d_int[0]), acc[0]);
+                     acc[1] = fmaf(d0 * xd1.x, static_cast<float>(d_int[1]), acc[1]);
+                     acc[2] = fmaf(d1 * xd0.x, static_cast<float>(d_int[2]), acc[2]);
+@@ -667,9 +679,13 @@ moe_down_kquant_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs,
+                     const uint32_t a3 =
+                         q6_sub32_u32(((ql1_hi >> sh) & 0x0F0F0F0Fu) | q6k_hi2_bits(qh1_hi, q_idx));
+                     const uint32_t x0 =
+-                        (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + t) : 0u;
++                        (sl_g >= 0)
++                            ? pdl_load_gpu_relaxed_u32(q8_qs + (sl_g * 16 + sub_global) * 8 + t)
++                            : 0u;
+                     const uint32_t x1 =
+-                        (sl_g >= 0) ? __ldg(q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t) : 0u;
++                        (sl_g >= 0)
++                            ? pdl_load_gpu_relaxed_u32(q8_qs + (sl_g * 16 + sub_global) * 8 + 4 + t)
++                            : 0u;
+                     int32_t s_lo[4] = {0, 0, 0, 0};
+                     const uint32_t a_lo[4] = {a0, a1, 0u, 0u};
+                     mma_m16n8k32_s8(s_lo, a_lo, x0, 0u);
+@@ -680,10 +696,12 @@ moe_down_kquant_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs,
+                     const float sc0_hi = d0 * static_cast<float>(sc0_p[2 * sidx + 1]);
+                     const float sc1_lo = d1 * static_cast<float>(sc1_p[2 * sidx]);
+                     const float sc1_hi = d1 * static_cast<float>(sc1_p[2 * sidx + 1]);
+-                    const float2 xd0 = (sl_c0 >= 0) ? __ldg(q8_ds + sl_c0 * 16 + sub_global)
+-                                                    : make_float2(0, 0);
+-                    const float2 xd1 = (sl_c1 >= 0) ? __ldg(q8_ds + sl_c1 * 16 + sub_global)
+-                                                    : make_float2(0, 0);
++                    const float2 xd0 =
++                        (sl_c0 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c0 * 16 + sub_global)
++                                     : make_float2(0, 0);
++                    const float2 xd1 =
++                        (sl_c1 >= 0) ? pdl_load_gpu_relaxed_f32x2(q8_ds + sl_c1 * 16 + sub_global)
++                                     : make_float2(0, 0);
+                     acc[0] = fmaf(xd0.x,
+                                   fmaf(sc0_lo, static_cast<float>(s_lo[0]),
+                                        sc0_hi * static_cast<float>(s_hi[0])),
+@@ -753,7 +771,7 @@ void launch_down_q4_fast(const uint16_t* act_bf16, int m, const int32_t* idx, co
+             dispatch_bool(use_2w, [&](auto w2_c) {
+                 constexpr int k_wpr = std::decay_t<decltype(w2_c)>::value ? 2 : 1;
+                 CUDA_CHECK(pdl_launch(moe_down_kquant_m1_direct_kernel<kH, kI, kF, kE, k_wpr>,
+-                                      dim3(kH / 2), dim3(64 * k_wpr), 0, stream, false,
++                                      dim3(kH / 2), dim3(64 * k_wpr), 0, stream, enable_pdl,
+                                       act_bf16, idx, wts, w, conv_w, conv_state, out_f32,
+                                       conv_hist_f32));
+             });
+@@ -793,7 +811,7 @@ void launch_down_q4_fast(const uint16_t* act_bf16, int m, const int32_t* idx, co
+                                                         k_sp, kE>;
+                     set_smem_carveout_once(k_fn, 100);
+                     CUDA_CHECK(pdl_launch(k_fn, dim3(kH / 16, k_sp ? 2u : 1u), dim3(128), 0,
+-                                          stream, false, q8_qs, q8_ds, idx, wts, w, m, conv_w,
++                                          stream, enable_pdl, q8_qs, q8_ds, idx, wts, w, m, conv_w,
+                                           conv_state, out_f32, conv_hist_f32, active_tree_mask,
+                                           split_p, ws.counters));
+                 },
+@@ -820,7 +838,7 @@ void launch_down_q4_fast(const uint16_t* act_bf16, int m, const int32_t* idx, co
+                 CUDA_CHECK(pdl_launch(
+                     moe_down_q8_multi_preq_kernel<kH, kI, kExperts, kF,
+                                                   std::decay_t<decltype(tree_c)>::value, kE>,
+-                    dim3(kH / 4), dim3(256), 0, stream, false, q_act, idx, wts, w, m, conv_w,
++                    dim3(kH / 4), dim3(256), 0, stream, enable_pdl, q_act, idx, wts, w, m, conv_w,
+                     conv_state, out_f32, conv_hist_f32, active_tree_mask));
+             });
+         } else {
+diff --git a/src/kernels/moe/kquant_down_codec.cuh b/src/kernels/moe/kquant_down_codec.cuh
+index 5683432..ec917a1 100644
+--- a/src/kernels/moe/kquant_down_codec.cuh
++++ b/src/kernels/moe/kquant_down_codec.cuh
+@@ -545,8 +545,8 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+         const int b1 = b0 + 1;
+         const Q8Block* qb0 = qrow + b0;
+         const Q8Block* qb1 = qrow + b1;
+-        const uint4 x0 = load_ro_u4(qb0->qs + h * 4);
+-        const uint4 x1 = load_ro_u4(qb1->qs + h * 4);
++        const uint4 x0 = pdl_load_gpu_relaxed_u4(qb0->qs + h * 4);
++        const uint4 x1 = pdl_load_gpu_relaxed_u4(qb1->qs + h * 4);
+         const uint32_t xv0[4] = {x0.x, x0.y, x0.z, x0.w};
+         const uint32_t xv1[4] = {x1.x, x1.y, x1.z, x1.w};
+         const uint32_t qv[4] = {dec.ql.x, dec.ql.y, dec.ql.z, dec.ql.w};
+@@ -558,13 +558,13 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+             s1 = __dp4a(static_cast<int32_t>((qv[j] >> 4) & 0x0F0F0F0Fu),
+                         static_cast<int32_t>(xv1[j]), s1);
+         }
+-        const float xd0 = load_ro_f32(&qb0->d);
+-        const float xd1 = load_ro_f32(&qb1->d);
++        const float xd0 = pdl_load_gpu_relaxed_f32(&qb0->d);
++        const float xd1 = pdl_load_gpu_relaxed_f32(&qb1->d);
+         const float t0 = xd0 * (h == 0 ? fmaf(dec.d0, static_cast<float>(s0),
+-                                              -dec.mn0 * static_cast<float>(load_ro_i32(&qb0->sum)))
++                                              -dec.mn0 * static_cast<float>(pdl_load_gpu_relaxed_i32(&qb0->sum)))
+                                        : (dec.d0 * static_cast<float>(s0)));
+         const float t1 = xd1 * (h == 0 ? fmaf(dec.d1, static_cast<float>(s1),
+-                                              -dec.mn1 * static_cast<float>(load_ro_i32(&qb1->sum)))
++                                              -dec.mn1 * static_cast<float>(pdl_load_gpu_relaxed_i32(&qb1->sum)))
+                                        : (dec.d1 * static_cast<float>(s1)));
+         return t0 + t1;
+     } else if constexpr (k_fmt == ExpertFormat::iq4_xs) {
+@@ -573,10 +573,10 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+         const int h = (l8 & 1) * 2;
+         const Q8Block* qb0 = qrow + b0;
+         const Q8Block* qb1 = qrow + b1;
+-        const uint4 x0a = load_ro_u4(qb0->qs + 0);
+-        const uint4 x0b = load_ro_u4(qb0->qs + 4);
+-        const uint4 x1a = load_ro_u4(qb1->qs + 0);
+-        const uint4 x1b = load_ro_u4(qb1->qs + 4);
++        const uint4 x0a = pdl_load_gpu_relaxed_u4(qb0->qs + 0);
++        const uint4 x0b = pdl_load_gpu_relaxed_u4(qb0->qs + 4);
++        const uint4 x1a = pdl_load_gpu_relaxed_u4(qb1->qs + 0);
++        const uint4 x1b = pdl_load_gpu_relaxed_u4(qb1->qs + 4);
+         int s0 = __dp4a(dec.w0[0], static_cast<int32_t>(h == 0 ? x0a.x : x0a.z), 0);
+         s0 = __dp4a(dec.w0[1], static_cast<int32_t>(h == 0 ? x0a.y : x0a.w), s0);
+         s0 = __dp4a(dec.w0[2], static_cast<int32_t>(h == 0 ? x0b.x : x0b.z), s0);
+@@ -585,8 +585,8 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+         s1 = __dp4a(dec.w1[1], static_cast<int32_t>(h == 0 ? x1a.y : x1a.w), s1);
+         s1 = __dp4a(dec.w1[2], static_cast<int32_t>(h == 0 ? x1b.x : x1b.z), s1);
+         s1 = __dp4a(dec.w1[3], static_cast<int32_t>(h == 0 ? x1b.y : x1b.w), s1);
+-        return fmaf(dec.dl0 * load_ro_f32(&qb0->d), static_cast<float>(s0),
+-                    (dec.dl1 * load_ro_f32(&qb1->d)) * static_cast<float>(s1));
++        return fmaf(dec.dl0 * pdl_load_gpu_relaxed_f32(&qb0->d), static_cast<float>(s0),
++                    (dec.dl1 * pdl_load_gpu_relaxed_f32(&qb1->d)) * static_cast<float>(s1));
+     } else if constexpr (k_fmt == ExpertFormat::q5_k) {
+         const int g = l8 >> 1;
+         const int h = l8 & 1;
+@@ -594,8 +594,8 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+         const int b1 = b0 + 1;
+         const Q8Block* qb0 = qrow + b0;
+         const Q8Block* qb1 = qrow + b1;
+-        const uint4 x0 = load_ro_u4(qb0->qs + h * 4);
+-        const uint4 x1 = load_ro_u4(qb1->qs + h * 4);
++        const uint4 x0 = pdl_load_gpu_relaxed_u4(qb0->qs + h * 4);
++        const uint4 x1 = pdl_load_gpu_relaxed_u4(qb1->qs + h * 4);
+         const int32_t xv0[4] = {static_cast<int32_t>(x0.x), static_cast<int32_t>(x0.y),
+                                 static_cast<int32_t>(x0.z), static_cast<int32_t>(x0.w)};
+         const int32_t xv1[4] = {static_cast<int32_t>(x1.x), static_cast<int32_t>(x1.y),
+@@ -607,13 +607,13 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+             s0 = __dp4a(dec.w0[j], xv0[j], s0);
+             s1 = __dp4a(dec.w1[j], xv1[j], s1);
+         }
+-        const float xd0 = load_ro_f32(&qb0->d);
+-        const float xd1 = load_ro_f32(&qb1->d);
++        const float xd0 = pdl_load_gpu_relaxed_f32(&qb0->d);
++        const float xd1 = pdl_load_gpu_relaxed_f32(&qb1->d);
+         const float t0 = xd0 * (h == 0 ? fmaf(dec.d0, static_cast<float>(s0),
+-                                              -dec.mn0 * static_cast<float>(load_ro_i32(&qb0->sum)))
++                                              -dec.mn0 * static_cast<float>(pdl_load_gpu_relaxed_i32(&qb0->sum)))
+                                        : (dec.d0 * static_cast<float>(s0)));
+         const float t1 = xd1 * (h == 0 ? fmaf(dec.d1, static_cast<float>(s1),
+-                                              -dec.mn1 * static_cast<float>(load_ro_i32(&qb1->sum)))
++                                              -dec.mn1 * static_cast<float>(pdl_load_gpu_relaxed_i32(&qb1->sum)))
+                                        : (dec.d1 * static_cast<float>(s1)));
+         return t0 + t1;
+     } else {
+@@ -623,8 +623,8 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+             const Q8Block* qb = qrow + sb * 8 + sub;
+             const uint32_t scp = (sub < 4) ? dec.sc0 : dec.sc1;
+             const int sc_i = static_cast<int>(static_cast<int8_t>((scp >> (8 * (sub & 3))) & 0xFFu));
+-            const int dp = __dp4a(dec.w[sub], load_ro_i32(qb->qs + l8), 0);
+-            acc = fmaf(dec.d * load_ro_f32(&qb->d), static_cast<float>(sc_i * dp), acc);
++            const int dp = __dp4a(dec.w[sub], pdl_load_gpu_relaxed_i32(qb->qs + l8), 0);
++            acc = fmaf(dec.d * pdl_load_gpu_relaxed_f32(&qb->d), static_cast<float>(sc_i * dp), acc);
+         }
+         return acc;
+     }
+@@ -665,14 +665,14 @@ __device__ __forceinline__ float dot_q4k_8l_bf16(const Sb256Dec8L<ExpertFormat::
+         s1 = __hfma2(wh1, b1, s1);
+     };
+     {
+-        const uint4 x0a = load_ro_u4(act_row + col0);
+-        const uint4 x1a = load_ro_u4(act_row + col1);
++        const uint4 x0a = pdl_load_gpu_relaxed_u4(act_row + col0);
++        const uint4 x1a = pdl_load_gpu_relaxed_u4(act_row + col1);
+         accum_pair(qv[0], x0a.x, x0a.y, x1a.x, x1a.y);
+         accum_pair(qv[1], x0a.z, x0a.w, x1a.z, x1a.w);
+     }
+     {
+-        const uint4 x0b = load_ro_u4(act_row + col0 + 8);
+-        const uint4 x1b = load_ro_u4(act_row + col1 + 8);
++        const uint4 x0b = pdl_load_gpu_relaxed_u4(act_row + col0 + 8);
++        const uint4 x1b = pdl_load_gpu_relaxed_u4(act_row + col1 + 8);
+         accum_pair(qv[2], x0b.x, x0b.y, x1b.x, x1b.y);
+         accum_pair(qv[3], x0b.z, x0b.w, x1b.z, x1b.w);
+     }
+@@ -747,8 +747,7 @@ __device__ __forceinline__ float dot_kquant_8l_bf16(const Sb256Dec8L<k_fmt>& dec
+         float acc = 0.0f;
+ #pragma unroll
+         for (int sub = 0; sub < 8; ++sub) {
+-            const uint2 x = __ldg(reinterpret_cast<const uint2*>(act_row + sb * 256 + sub * 32 +
+-                                                                 l8 * 4));
++            const uint2 x = pdl_load_gpu_relaxed_u2(act_row + sb * 256 + sub * 32 + l8 * 4);
+             const uint32_t u_raw = (static_cast<uint32_t>(dec.w[sub]) ^ 0x80808080u) - 0x60606060u;
+             const uint32_t w0_u = prmt(u_raw, 0x00000043u, 0x4140u);
+             const uint32_t w1_u = prmt(u_raw, 0x00000043u, 0x4342u);
+diff --git a/src/kernels/moe/up_fast.cuh b/src/kernels/moe/up_fast.cuh
+index 5571a55..f5ae554 100644
+--- a/src/kernels/moe/up_fast.cuh
++++ b/src/kernels/moe/up_fast.cuh
+@@ -204,7 +204,6 @@ moe_up_m1_stream_nvfp4_interleaved_kernel(const uint16_t* __restrict__ x,
+     constexpr int k_total_tasks = k_topk * kI;
+
+     __shared__ uint4 sc_sh[k_topk][k_sc_u4];
+-    __shared__ uint4 x_sh[4][k_chunks];
+
+     const int tid = static_cast<int>(threadIdx.x);
+     const int hw = tid >> 4;
+@@ -218,17 +217,10 @@ moe_up_m1_stream_nvfp4_interleaved_kernel(const uint16_t* __restrict__ x,
+     const uint16_t* sc16 = reinterpret_cast<const uint16_t*>(sc_sh[hw]);
+
+     pdl_wait();
+-    for (int c = tid; c < k_chunks; c += 128) {
+-        x_sh[0][c] = pdl_load_gpu_relaxed_u4(x + 32 * c + 0);
+-        x_sh[1][c] = pdl_load_gpu_relaxed_u4(x + 32 * c + 8);
+-        x_sh[2][c] = pdl_load_gpu_relaxed_u4(x + 32 * c + 16);
+-        x_sh[3][c] = pdl_load_gpu_relaxed_u4(x + 32 * c + 24);
+-    }
+-    const int e = pdl_load_gpu_relaxed_i32(idx + exp_slot);
++    const int e = pdl_load_dep_i32(idx + exp_slot);
+     const float factor = ld_ro_weight_f32(wfactor + e);
+     const std::size_t exp_row_base = static_cast<std::size_t>(e) * (2 * kI);
+     const std::size_t out_exp_base = static_cast<std::size_t>(exp_slot) * kI;
+-    __syncthreads();
+
+ #pragma unroll 1
+     for (int task = task0; task < k_total_tasks; task += stride) {
+@@ -266,8 +258,7 @@ moe_up_m1_stream_nvfp4_interleaved_kernel(const uint16_t* __restrict__ x,
+             const int ic = 16 * s + hl;
+             const bool is_up = (k_chunks % 16 == 0) ? (s >= (k_chunks / 16)) : (ic >= k_chunks);
+             const int c_idx = is_up ? (ic - k_chunks) : ic;
+-            const float d = dot_nvfp4_chunk_u4(q, sc16[ic], x_sh[0][c_idx], x_sh[1][c_idx],
+-                                               x_sh[2][c_idx], x_sh[3][c_idx]);
++            const float d = dot_nvfp4_chunk_const(q, sc16[ic], x + 32 * c_idx);
+             if (!is_up) ag += d;
+             else au += d;
+         }
+@@ -291,8 +282,7 @@ moe_up_m1_stream_nvfp4_interleaved_kernel(const uint16_t* __restrict__ x,
+                 const int ic = 16 * s + hl;
+                 const bool is_up = (k_chunks % 16 == 0) ? (s >= (k_chunks / 16)) : (ic >= k_chunks);
+                 const int c_idx = is_up ? (ic - k_chunks) : ic;
+-                const float d = dot_nvfp4_chunk_u4(q, sc16[ic], x_sh[0][c_idx], x_sh[1][c_idx],
+-                                               x_sh[2][c_idx], x_sh[3][c_idx]);
++                const float d = dot_nvfp4_chunk_const(q, sc16[ic], x + 32 * c_idx);
+                 if (!is_up) ag += d;
+                 else au += d;
+             }
+@@ -325,7 +315,6 @@ moe_up_m1_stream_mxfp8_interleaved_kernel(const uint16_t* __restrict__ x,
+     constexpr int k_total_tasks = k_topk * kI;
+
+     __shared__ uint8_t sc_sh[k_topk][2 * k_sb];
+-    __shared__ uint4 x_sh[2][k_u4_row];
+
+     const int tid = static_cast<int>(threadIdx.x);
+     const int hw = tid >> 4;
+@@ -339,14 +328,9 @@ moe_up_m1_stream_mxfp8_interleaved_kernel(const uint16_t* __restrict__ x,
+     auto* sc_u32 = reinterpret_cast<uint32_t*>(sc_sh[hw]);
+
+     pdl_wait();
+-    for (int u = tid; u < k_u4_row; u += 128) {
+-        x_sh[0][u] = pdl_load_gpu_relaxed_u4(x + 16 * u);
+-        x_sh[1][u] = pdl_load_gpu_relaxed_u4(x + 16 * u + 8);
+-    }
+-    const int e = pdl_load_gpu_relaxed_i32(idx + exp_slot);
++    const int e = pdl_load_dep_i32(idx + exp_slot);
+     const std::size_t exp_row_base = static_cast<std::size_t>(e) * (2 * kI);
+     const std::size_t out_exp_base = static_cast<std::size_t>(exp_slot) * kI;
+-    __syncthreads();
+
+ #pragma unroll 1
+     for (int task = task0; task < k_total_tasks; task += stride) {
+@@ -376,8 +360,7 @@ moe_up_m1_stream_mxfp8_interleaved_kernel(const uint16_t* __restrict__ x,
+                 const int iu = 16 * s + hl;
+                 const bool is_up = (s >= 9);
+                 const int u_in_row = is_up ? (iu - k_u4_row) : iu;
+-                const float d = dot_mxfp8_u4_bf16_vals(q, sc_sh[hw][iu >> 1], x_sh[0][u_in_row],
+-                                                       x_sh[1][u_in_row]);
++                const float d = dot_mxfp8_u4_bf16(q, sc_sh[hw][iu >> 1], x + 16 * u_in_row);
+                 if (!is_up) ag += d;
+                 else au += d;
+             }
+@@ -561,11 +544,11 @@ inline void launch_up_fast_impl(const uint16_t* x, int m, const int32_t* idx, co
+             if constexpr (k_fmt == 0 && (kH % 256) == 0 && kH >= 512 && (kH / 256) <= 32) {
+                 if (m == 1 && !std::decay_t<decltype(split_c)>::value) {
+                     const int grid_x = pick_persistent_grid(k_topk * kI, k_topk, sms, 4);
+-                    constexpr auto k_fn = moe_up_m1_stream_nvfp4_interleaved_kernel<
+-                        kH, kI, k_softcap, std::decay_t<decltype(evict_c)>::value>;
+-                    if constexpr (kH > 2048) set_smem_carveout_once(k_fn, 100);
+-                    CUDA_CHECK(pdl_launch(k_fn, dim3(grid_x), dim3(128), 0, stream, enable_pdl, x,
+-                                          idx, w, ws, wf, out, delta_gu, swiglu_limit));
++                    CUDA_CHECK(pdl_launch(
++                        moe_up_m1_stream_nvfp4_interleaved_kernel<
++                            kH, kI, k_softcap, std::decay_t<decltype(evict_c)>::value>,
++                        dim3(grid_x), dim3(128), 0, stream, enable_pdl, x, idx, w, ws, wf, out,
++                        delta_gu, swiglu_limit));
+                     return;
+                 }
+             }
+@@ -586,7 +569,7 @@ inline void launch_up_fast_impl(const uint16_t* x, int m, const int32_t* idx, co
+                         moe_up_multi_stream_mxfp8_interleaved_kernel<
+                             2304, 1152, 128, k_softcap,
+                             std::decay_t<decltype(evict_c)>::value>,
+-                        dim3(grid_x), dim3(128), 0, stream, false, x, idx, w, ws, m, out,
++                        dim3(grid_x), dim3(128), 0, stream, enable_pdl, x, idx, w, ws, m, out,
+                         delta_gu, swiglu_limit));
+                     return;
+                 }
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
 index e0b6904..ea5d0c6 100644
 --- a/src/models/common/dflash2.cpp
@@ -1772,7 +2631,7 @@ index e0b6904..ea5d0c6 100644
 @@ -43,6 +43,24 @@ constexpr float k_default_c0_ratio = 0.80f;
  constexpr int k_min_selector_top_k = 16;
  constexpr int k_suffix_t1_min_len = 8;
- 
+
 +struct Qwen4SegSpec {
 +    static constexpr int k_en_core_end = 32768;
 +    static constexpr int k_en_end = 65536;
@@ -1802,7 +2661,7 @@ index e0b6904..ea5d0c6 100644
 +    int compact_q4_skip_delta_tiles = 0;
      bool tree_mode = false;
  };
- 
+
 @@ -555,7 +575,8 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
                  kernels::q4_lm_head_topk(pred_hidden.data, num_pred, hidden, v.compact_q4_dev,
                                           v.compact_q4_prefix_vocab, hw, v.valid_vocab, top_k,
@@ -1866,7 +2725,7 @@ index e0b6904..ea5d0c6 100644
 +        fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
      }
      fingerprint_hash_ = fp;
- 
+
 @@ -1743,6 +1789,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          } else {
              exl3_note = ", exl3_strips=off";
@@ -1893,7 +2752,7 @@ index e0b6904..ea5d0c6 100644
 @@ -1900,28 +1953,110 @@ void DFlash2::init_shortlist(Stream stream) {
          return;
      }
- 
+
 -    const ShortlistTierPlan plan =
 -        (vocab_override_ == 0 && shared_.unembed.row_map == nullptr)
 -            ? plan_shortlist_tiers(valid_vocab_, cfg_.selector_top_k)
@@ -1922,7 +2781,7 @@ index e0b6904..ea5d0c6 100644
 +
 +    const bool allow_pruned = (vocab_override_ == 0 && shared_.unembed.row_map == nullptr);
 +    const bool use_qwen4_segments = allow_pruned && Qwen4SegSpec::enabled(valid_vocab_);
- 
+
 -    const int pruned_tiers = plan.count - 1;
 +    std::array<TierPlan, k_max_shortlist_tiers - 1> plans{};
 +    int pruned_tiers = 0;
@@ -2024,7 +2883,7 @@ index e0b6904..ea5d0c6 100644
          pinned ? std::move(*pinned) : cuda::PinnedHost::unpinned(hot_pin_bytes);
 -    hot_mask_.assign(static_cast<std::size_t>(valid_vocab_), 0u);
 +    hot_mask_.assign(static_cast<std::size_t>(valid_vocab_), uint16_t{0});
- 
+
      std::vector<int32_t> host_init(map_elems);
      std::size_t off = 0;
      for (int t = 0; t < pruned_tiers; ++t) {
@@ -2158,7 +3017,7 @@ index e0b6904..ea5d0c6 100644
 @@ -2767,12 +2922,26 @@ void DFlash2::set_suffix_hint(int match_len, std::span<const int32_t> tokens) no
      }
  }
- 
+
 +DFlash2::ShortlistState DFlash2::shortlist_state() const noexcept {
 +    return {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
 +}
@@ -2180,7 +3039,7 @@ index e0b6904..ea5d0c6 100644
      checkpoint_length_ = length_;
 -    ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
 +    ckpt_shortlist_ = shortlist_state();
- 
+
      constexpr int32_t k_df2_meta_magic = 0x44463231;
      constexpr int32_t k_df2_meta_ver = 1;
 @@ -2807,13 +2976,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
@@ -2196,7 +3055,7 @@ index e0b6904..ea5d0c6 100644
 -    rebuild_hot_mask();
 +    restore_shortlist_state(ckpt_shortlist_);
  }
- 
+
  std::vector<ConstDeviceSpan> DFlash2::checkpoint_read_spans() const {
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
 index 328848e..3261f98 100644
@@ -2231,21 +3090,21 @@ index 328848e..3261f98 100644
          if (v > valid_vocab - k_min_margin) return;
          if (plan.count > 0 &&
 @@ -448,13 +449,15 @@ bool supports_compact_q4_head(const weights::Dense& w) noexcept;
- 
+
  bool supports_q4_lm_head_topk(const weights::Dense& w, int m, int top_k) noexcept;
- 
+
 -void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream);
 +void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream,
 +                          const int32_t* prefix_row_map = nullptr);
- 
+
  void prewarm_topk_attributes();
- 
+
  void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
                       const weights::Dense& hot_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
 -                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream);
 +                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream,
 +                     int skip_at_tile = 0, int skip_delta_tiles = 0);
- 
+
  void grouped_conv_add_norm(const __nv_bfloat16* x, const __nv_bfloat16* delta,
                             const __nv_bfloat16* base, const __nv_bfloat16* norm_w,
 @@ -622,8 +625,8 @@ class DFlash2 final : public draft::Drafter {
@@ -2277,7 +3136,7 @@ index 328848e..3261f98 100644
 +        int q4_skip_delta_tiles = 0;
 +        int q4_required_vocab = 0;
      };
- 
+
      void init_shortlist(Stream stream);
 @@ -742,10 +751,12 @@ class DFlash2 final : public draft::Drafter {
      int shortlist_pin_phase_ = 0;
@@ -2296,13 +3155,13 @@ index 328848e..3261f98 100644
 @@ -759,10 +770,19 @@ class DFlash2 final : public draft::Drafter {
          std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring{};
      };
- 
+
 +    ShortlistState shortlist_state() const noexcept;
 +    void restore_shortlist_state(const ShortlistState& saved) noexcept;
      void rebuild_hot_mask() noexcept;
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
- 
+
 +    struct SlotCheckpoint {
 +        int prefix_tokens = 0;
 +        bool has_solo_shortlist = false;
@@ -2312,11 +3171,11 @@ index 328848e..3261f98 100644
 +    std::vector<SlotCheckpoint> slot_checkpoints_;
      ShortlistState ckpt_shortlist_{};
      std::vector<int32_t> ckpt_ctx_meta_;
- 
+
 @@ -772,6 +792,7 @@ class DFlash2 final : public draft::Drafter {
      bool graph_ready_ = false;
      bool tree_graph_ready_ = false;
- 
+
 +    bool allow_tree_mode_ = true;
      bool tree_mode_ = false;
      float tree_temp_ = 0.0f;
@@ -2326,7 +3185,7 @@ index 849f368..dc903f4 100644
 --- a/src/models/common/dflash2_kernels.cu
 +++ b/src/models/common/dflash2_kernels.cu
 @@ -1279,8 +1279,8 @@ __device__ __forceinline__ void decode_s8tc_word4(uint32_t word, float dw, float
- 
+
  template <weights::DenseFormat Fmt>
  __global__ void __launch_bounds__(128)
 -repack_row_major_to_q4_tiles_kernel(weights::Dense w, int max_rows,
@@ -2358,7 +3217,7 @@ index 849f368..dc903f4 100644
  #pragma unroll
              for (int j = 0; j < 4; ++j) v_hi[j] = (hi4 ? buf8[4 + j] : buf8[j]) * rs;
 @@ -1325,7 +1327,8 @@ repack_row_major_to_q4_tiles_kernel(weights::Dense w, int max_rows,
- 
+
  template <weights::DenseFormat Fmt>
  __global__ void __launch_bounds__(128)
 -repack_s8tc_to_q4_tiles_kernel(const uint8_t* __restrict__ src_tiles, int max_rows, int cols,
@@ -2452,7 +3311,7 @@ index 849f368..dc903f4 100644
      constexpr int k_threads = k_groups * k_warps_per_grp * 32;
 @@ -1999,9 +2030,12 @@ q4_topk_mma_ksplit_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, in
          }
- 
+
          if (tile_valid) {
 +            const int phys_tile = (skip_at_tile > 0 && tile_idx >= skip_at_tile)
 +                                      ? (tile_idx + skip_delta_tiles)
@@ -2466,7 +3325,7 @@ index 849f368..dc903f4 100644
  #pragma unroll 1
 @@ -4435,16 +4469,17 @@ bool supports_compact_q4_head_base(const weights::Dense& w) noexcept {
  }
- 
+
  template <weights::DenseFormat Fmt>
 -void launch_repack_row_major_fmt(const weights::Dense& w, int max_rows, Q4BlockTile* dst,
 -                                 dim3 grid, Stream stream) {
@@ -2476,7 +3335,7 @@ index 849f368..dc903f4 100644
 +    repack_row_major_to_q4_tiles_kernel<Fmt><<<grid, 128, 0, stream>>>(
 +        w, prefix_row_map, max_rows, dst);
  }
- 
+
  template <weights::DenseFormat Fmt>
 -void launch_repack_s8tc_fmt(const weights::Dense& w, int max_rows, Q4BlockTile* dst, dim3 grid,
 -                            Stream stream) {
@@ -2486,12 +3345,12 @@ index 849f368..dc903f4 100644
 -        static_cast<const uint8_t*>(w.data), max_rows, w.cols, dst);
 +        static_cast<const uint8_t*>(w.data), prefix_row_map, max_rows, w.cols, dst);
  }
- 
+
  template <weights::DenseFormat Fmt>
 @@ -4862,7 +4897,8 @@ void launch_q6k_topk_cpasync(dim3 grid, cudaStream_t stream, const uint8_t* w_by
      }
  }
- 
+
 -void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream) {
 +void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream,
 +                          const int32_t* prefix_row_map) {
@@ -2604,10 +3463,10 @@ index 849f368..dc903f4 100644
 +                          q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, skip_at_tile,
 +                          skip_delta_tiles, 0u));
  }
- 
+
  template <int MM>
 @@ -4994,14 +5032,16 @@ void prewarm_topk_attributes() {
- 
+
  void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
                       const weights::Dense& hot_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
 -                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream) {
@@ -2661,11 +3520,11 @@ index 124c9b4..0a1ddd9 100644
 +    caps.neural_checkpoint_bytes = kv_ring_bytes_;
      return caps;
  }
- 
+
 @@ -335,6 +336,52 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
      extra_kv_rings_[static_cast<std::size_t>(slot_id - 1)].zero_async(stream);
  }
- 
+
 +void DFlash2::init_slot_checkpoints(int count) {
 +    const auto n = static_cast<std::size_t>(std::max(0, count));
 +    slot_checkpoint_rings_ = n > 0 ? cuda::DeviceBuffer(n * kv_ring_bytes_) : cuda::DeviceBuffer{};
@@ -2722,7 +3581,7 @@ index ea7c870..21a4648 100644
 @@ -37,7 +37,7 @@ enum class ArchFamily : uint8_t {
      deepseek,
  };
- 
+
 -inline constexpr auto k_arch_family_names = std::to_array<std::pair<std::string_view, ArchFamily>>({
 +inline constexpr auto k_arch_family_names = std::array<std::pair<std::string_view, ArchFamily>, 7>{{
      {"unknown", ArchFamily::unknown},
@@ -2734,7 +3593,7 @@ index ea7c870..21a4648 100644
      {"deepseek", ArchFamily::deepseek},
 -});
 +}};
- 
+
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
 diff --git a/src/models/common/spec_helpers.h b/src/models/common/spec_helpers.h
@@ -2744,7 +3603,7 @@ index 24a832e..ada24e8 100644
 @@ -333,6 +333,20 @@ class SuffixHybridMixin : public Base {
          suffix_pool_.reset_slot(slot_id);
      }
- 
+
 +    void init_slot_checkpoints(int count) override {
 +        inner_.init_slot_checkpoints(count);
 +    }
@@ -2767,7 +3626,7 @@ index 7b0fecd..2100f26 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -3299,6 +3299,9 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
- 
+
      model::GraphCaptureResult replay{};
      if (allow_graph && graphs_enabled_) {
 +        SEPPIA_CHECK(!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr ||
@@ -2783,7 +3642,7 @@ index 0cbd048..4a05b4d 100644
 @@ -1,3 +1,4 @@
 +#include "models/qwen4/ple_hash.h"
  #include "models/qwen4/kernels.h"
- 
+
  #include "core/cuda_check.h"
 @@ -1958,44 +1959,9 @@ __device__ __forceinline__ uint64_t ple_hash_row_id(const PleDeviceParams& p,
                                                      const int32_t* __restrict__ prev_tokens,
@@ -2831,7 +3690,7 @@ index 0cbd048..4a05b4d 100644
 +    return ple_hash_row(p, p.fallback_token_id, tokens, prev_tokens, n_prev, tree_parent, tok_idx,
 +                        head);
  }
- 
+
  constexpr int k_ple_uva_warps = 4;
 diff --git a/src/models/qwen4/kernels/slots.cu b/src/models/qwen4/kernels/slots.cu
 index 048cbdb..42d6808 100644
@@ -2840,7 +3699,7 @@ index 048cbdb..42d6808 100644
 @@ -1,3 +1,4 @@
 +#include "models/qwen4/ple_hash.h"
  #include "models/qwen4/kernels.h"
- 
+
  #include "core/check.h"
 @@ -283,45 +284,10 @@ __device__ __forceinline__ uint64_t ple_hash_slot_row(const PleDeviceParams& p,
                                                        const int32_t* __restrict__ prev_tokens,
@@ -2890,7 +3749,7 @@ index 048cbdb..42d6808 100644
 +    return ple_hash_row(p, p.fallback_token_id, tokens + row0, prev_tokens, n_prev, parents, dt,
 +                        head);
  }
- 
+
  template <weights::Storage k_fmt>
 diff --git a/src/models/qwen4/ple.cpp b/src/models/qwen4/ple.cpp
 index e841751..8590a62 100644
@@ -2900,11 +3759,11 @@ index e841751..8590a62 100644
  #include "core/os.h"
  #include "models/qwen4/ple.h"
 +#include "models/qwen4/ple_hash.h"
- 
+
  #include "core/check.h"
  #include "core/gguf.h"
 @@ -178,54 +179,9 @@ PleParams PleParams::from_bundle(const ModelConfig& cfg, const checkpoint::Bundl
- 
+
  void hash_tokens(const PleParams& params, std::span<const int32_t> tokens,
                   std::span<const int32_t> prev_tokens, std::span<int32_t> out_rows) noexcept {
 -    const int n_tokens = static_cast<int>(tokens.size());
@@ -2959,7 +3818,7 @@ index e841751..8590a62 100644
 +    ple_hash_rows(params, fallback, tokens.data(), static_cast<int>(tokens.size()), nullptr,
 +                  prev_tokens.data(), static_cast<int>(prev_tokens.size()), out_rows.data());
  }
- 
+
  std::size_t storage_row_bytes(weights::Storage storage, int cols) {
 diff --git a/src/models/qwen4/ple_hash.h b/src/models/qwen4/ple_hash.h
 new file mode 100644
@@ -3121,7 +3980,7 @@ index 8f1f1a1..d3ddc92 100644
 +        s.supports_device_drafts && (state_->num_gdn == 0 || (gdn_hd == 128 && gdn_ck == 4));
      return s;
  }
- 
+
 diff --git a/src/serve/history.cpp b/src/serve/history.cpp
 index 3b62cb3..9885c67 100644
 --- a/src/serve/history.cpp
@@ -3167,7 +4026,7 @@ index e2abfe1..51d5c4d 100644
 +                  "memory); use --kv-host-budget to force a pinned host tier");
 +        return make_disk_tier();
 +    }
- 
+
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
@@ -3175,7 +4034,7 @@ index 0bd9c86..dce1226 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
 @@ -23,8 +23,9 @@ using namespace seppia;
- 
+
  class FakeBatchRuntime final : public models::ModelRuntime {
    public:
 -    explicit FakeBatchRuntime(models::BatchSpec spec, int max_ctx = 4096)
@@ -3218,7 +4077,7 @@ index 0bd9c86..dce1226 100644
              tags_[static_cast<std::size_t>(slot_id)] = 0;
 @@ -424,6 +432,8 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
      bool adopt_checkpoint(std::span<const int32_t>, Stream) override { return true; }
- 
+
      draft::SlotCaps caps_override{32, 64, 3};
 +    std::function<void(int32_t, int32_t, int)> on_checkpoint_save;
 +    std::function<bool(int32_t, int32_t, int)> on_checkpoint_restore;
@@ -3228,7 +4087,7 @@ index 0bd9c86..dce1226 100644
 @@ -685,6 +695,135 @@ void test_loop_checkpoint_warm_and_clear_caches() {
      SEPPIA_TEST_EQ(reused, 0);
  }
- 
+
 +void test_loop_draft_checkpoint_requires_a_complete_prefix() {
 +    const models::BatchSpec spec{.branch_mode = models::BranchMode::checkpointed,
 +                                 .page_tokens = 16,
@@ -3375,13 +4234,13 @@ index 095adfb..6bc3050 100644
 --- a/tests/cpu/models_dflash2.cpp
 +++ b/tests/cpu/models_dflash2.cpp
 @@ -272,7 +272,8 @@ void test_dflash2_discovery_and_suffix_policy() {
- 
+
  void test_shortlist_tier_plan_and_compact_q4_policy() {
      static_assert(k_shortlist_tier0 == 98304);
 -    static_assert(k_max_shortlist_tiers == 4);
 +    static_assert(k_max_prefix_shortlist_tiers == 4);
 +    static_assert(k_max_shortlist_tiers == 7);
- 
+
      const ShortlistTierPlan p_qwen = plan_shortlist_tiers(248320, 16);
      SEPPIA_TEST_EQ(p_qwen.count, 4);
 diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
@@ -3391,7 +4250,7 @@ index 0e12c85..43f2ae1 100644
 @@ -398,6 +398,84 @@ void test_leave_one_token_and_checkpointed_branch_mode() {
      pool.verify_invariants();
  }
- 
+
 +void test_sealed_checkpoint_reuses_only_immutable_pages() {
 +    KvPool pool({.max_slots = 3,
 +                 .reserved_max_pages = 128,
@@ -3492,7 +4351,7 @@ index 7d38bbe..81e5114 100644
 +        std::sort(parallel_ids.begin(), parallel_ids.end());
 +        verify_direct_vs_mmap_parity(pp, bundle, parallel_ids, false);
      }
- 
+
      {
 diff --git a/tests/cpu/serve_stats_http.cpp b/tests/cpu/serve_stats_http.cpp
 index ca8bdc1..2f06f8d 100644
@@ -3507,7 +4366,7 @@ index ca8bdc1..2f06f8d 100644
  #include "serve_test_helpers.h"
  #include "test_support.h"
 @@ -14,6 +15,7 @@
- 
+
  #include <algorithm>
  #include <array>
 +#include <chrono>
@@ -3517,7 +4376,7 @@ index ca8bdc1..2f06f8d 100644
 @@ -78,6 +80,34 @@ std::string inkling_reply(std::string_view thinking, std::string_view text) {
      return s.append(models::inkling2::k_end_sampling);
  }
- 
+
 +void test_stats_telemetry_refresh() {
 +    using namespace std::chrono_literals;
 +    constexpr std::size_t k_mib = std::size_t{1} << 20;
@@ -3550,7 +4409,7 @@ index ca8bdc1..2f06f8d 100644
      const text::ChatFormat fmt = make_inkling2_test_format();
      FakeConfig cfg = make_reply_cfg("inkling-2-mini-test", fmt, inkling_reply("step 1", "Hello from seppia!"), 32768);
 @@ -965,6 +995,7 @@ void test_admin_sse_sample_and_ui_copy() {
- 
+
  int main() {
      return seppia::test::run("serve_stats_http", [] {
 +        test_stats_telemetry_refresh();
