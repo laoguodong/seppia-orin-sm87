@@ -1315,7 +1315,7 @@ index 7ed2cb2..3f85f3d 100644
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
 -    bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
-+    const bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
++    bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
  
      const uint64_t eff_tenant = tier::effective_tenant_ns(cfg_.cache_isolation, req->tenant_ns);
      std::optional<tier::PrefixMatch> tier_hit;
