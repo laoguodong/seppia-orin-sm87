@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d2ccee1..d565929 100644
+index d61a34e..d884499 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
@@ -34,7 +34,7 @@ index d2ccee1..d565929 100644
    if(SEPPIA_HAS_SM120A_ENABLED)
      set(_seppia_120_defs SEPPIA_HAS_SM120A=1)
      if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.9")
-@@ -748,6 +757,7 @@ if(SEPPIA_ENABLE_CUDA)
+@@ -749,6 +758,7 @@ if(SEPPIA_ENABLE_CUDA)
        seppia_text
        seppia_image
        seppia_engine_cuda
@@ -42,7 +42,7 @@ index d2ccee1..d565929 100644
      )
      if(WIN32)
        target_sources(seppia PRIVATE src/cli/seppia.manifest)
-@@ -917,7 +927,7 @@ if(SEPPIA_BUILD_TESTS)
+@@ -918,7 +928,7 @@ if(SEPPIA_BUILD_TESTS)
    if(SEPPIA_ENABLE_CUDA)
      if(NOT WIN32)
        add_executable(vram_balloon tools/vram_balloon.cu)
@@ -85,7 +85,7 @@ index a7433be..102845a 100644
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index c88c31f..7c8ddc9 100644
+index 6b2dcc1..2a5bd36 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
 @@ -27,14 +27,14 @@ enum class Kind : uint8_t {
@@ -125,7 +125,7 @@ index 65db587..388bf4b 100644
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index ebfb483..3dd1040 100644
+index f6baff2..67b19ea 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -60,14 +60,14 @@ enum class CancelReason : uint8_t {
@@ -145,7 +145,7 @@ index ebfb483..3dd1040 100644
  
  constexpr std::string_view name_of(CancelReason r) noexcept {
      return lookup_name(k_cancel_reason_names, r);
-@@ -161,12 +161,12 @@ enum class ReuseMode : uint8_t {
+@@ -162,12 +162,12 @@ enum class ReuseMode : uint8_t {
      parked,
  };
  
@@ -160,7 +160,7 @@ index ebfb483..3dd1040 100644
  
  constexpr std::string_view name_of(ReuseMode m) noexcept { return lookup_name(k_reuse_names, m); }
  
-@@ -177,12 +177,12 @@ enum class FinishReason : uint8_t {
+@@ -178,12 +178,12 @@ enum class FinishReason : uint8_t {
      cancelled,
  };
  
@@ -175,7 +175,7 @@ index ebfb483..3dd1040 100644
  
  constexpr std::string_view name_of(FinishReason r) noexcept { return lookup_name(k_finish_names, r); }
  
-@@ -229,10 +229,10 @@ enum class LoraMode : uint8_t {
+@@ -230,10 +230,10 @@ enum class LoraMode : uint8_t {
      dynamic,
  };
  
@@ -188,7 +188,7 @@ index ebfb483..3dd1040 100644
  
  constexpr std::string_view name_of(LoraMode m) noexcept {
      return lookup_name(k_lora_mode_names, m);
-@@ -308,12 +308,12 @@ enum class PleIoPreference : uint8_t {
+@@ -309,12 +309,12 @@ enum class PleIoPreference : uint8_t {
  };
  
  inline constexpr auto k_ple_io_names =
@@ -267,7 +267,7 @@ index 637a712..7a87039 100644
  inline constexpr std::size_t k_format_count = k_format_names.size();
  
 diff --git a/include/seppia/tier.h b/include/seppia/tier.h
-index d6a4557..597e80a 100644
+index d57f330..ec748b2 100644
 --- a/include/seppia/tier.h
 +++ b/include/seppia/tier.h
 @@ -42,11 +42,11 @@ enum class CacheIsolation : uint8_t {
@@ -284,7 +284,7 @@ index d6a4557..597e80a 100644
  
  constexpr std::string_view name_of(CacheIsolation mode) noexcept {
      return lookup_name(k_cache_isolation_names, mode);
-@@ -63,11 +63,11 @@ enum class RecurrentStateDtype : uint8_t {
+@@ -67,11 +67,11 @@ enum class RecurrentStateDtype : uint8_t {
  };
  
  inline constexpr auto k_recurrent_state_dtype_names =
@@ -299,7 +299,7 @@ index d6a4557..597e80a 100644
  constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
      return lookup_name(k_recurrent_state_dtype_names, dtype);
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
-index cdbdfee..af253bc 100644
+index 450f0b2..e528d32 100644
 --- a/include/seppia/weights.h
 +++ b/include/seppia/weights.h
 @@ -103,7 +103,7 @@ enum class DenseFormat : uint8_t {
@@ -596,7 +596,7 @@ index faa69f4..e35cb96 100644
              sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
              sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
 diff --git a/src/core/perf.cpp b/src/core/perf.cpp
-index 043a6fd..452d774 100644
+index a9181c7..2901e9a 100644
 --- a/src/core/perf.cpp
 +++ b/src/core/perf.cpp
 @@ -5,7 +5,7 @@
@@ -622,7 +622,25 @@ index 043a6fd..452d774 100644
      return "ON";
  }
  
-@@ -153,7 +153,7 @@ void Gate::hit(bool active, std::string_view off_reason, bool is_warn) {
+@@ -110,7 +110,7 @@ std::string format_summary_line(const Summary& s, std::string_view decode_str,
+     const double total_s = s.prefill_s + s.decode_s;
+     const int safe_prompt = std::max(0, s.prompt_tokens);
+     const int safe_reused = std::clamp(s.reused_tokens, 0, safe_prompt);
+-    std::string line = std::format(
++    std::string line = fmt::format(
+         "[seppia:perf] decode_graph={} spec_graph={} mega_graph={} wide_suffix={} batch_tree={} "
+         "l2_hints={} prefill_gemm_pin={} sliding_l2_split={} moe_mma={} kv_format={} reuse={} "
+         "reused={} prefilled={} generated={} accept={:.2f}/rnd prefill={:.3f}s decode={:.3f}s "
+@@ -120,7 +120,7 @@ std::string format_summary_line(const Summary& s, std::string_view decode_str,
+         safe_reused, safe_prompt - safe_reused, s.generated_tokens, accept, s.prefill_s,
+         s.decode_s, s.ttft_s, total_s);
+     if (s.vram_total_bytes > 0) {
+-        line += std::format(" vram={:.2f}/{:.2f}GiB",
++        line += fmt::format(" vram={:.2f}/{:.2f}GiB",
+                             static_cast<double>(s.vram_used_bytes) / k_gib_bytes,
+                             static_cast<double>(s.vram_total_bytes) / k_gib_bytes);
+     }
+@@ -234,7 +234,7 @@ void Gate::hit(bool active, std::string_view off_reason, bool is_warn) {
  std::string Gate::format() const {
      if (!seen.load(std::memory_order_acquire)) return "N/A";
      if (!off.load(std::memory_order_acquire)) return "ON";
@@ -631,7 +649,7 @@ index 043a6fd..452d774 100644
  }
  
  void GraphStats::record_capture() noexcept {
-@@ -246,10 +246,10 @@ std::string GraphStats::format() const {
+@@ -293,10 +293,10 @@ std::string GraphStats::format() const {
      const int reps = replays.load(std::memory_order_relaxed);
      const bool is_off = off.load(std::memory_order_acquire);
      if (reps > 0) {
@@ -645,25 +663,7 @@ index 043a6fd..452d774 100644
      return "ON";
  }
  
-@@ -409,7 +409,7 @@ std::string State::format_summary(const Summary& s) const {
-     const double total_s = s.prefill_s + s.decode_s;
-     const int safe_prompt = std::max(0, s.prompt_tokens);
-     const int safe_reused = std::clamp(s.reused_tokens, 0, safe_prompt);
--    std::string line = std::format(
-+    std::string line = fmt::format(
-         "[seppia:perf] decode_graph={} spec_graph={} l2_hints={} prefill_gemm_pin={} "
-         "sliding_l2_split={} moe_mma={} kv_format={} reuse={} reused={} prefilled={} "
-         "generated={} accept={:.2f}/rnd prefill={:.3f}s decode={:.3f}s ttft={:.3f}s total={:.3f}s",
-@@ -418,7 +418,7 @@ std::string State::format_summary(const Summary& s) const {
-         safe_prompt - safe_reused, s.generated_tokens, accept, s.prefill_s, s.decode_s,
-         s.ttft_s, total_s);
-     if (s.vram_total_bytes > 0) {
--        line += std::format(" vram={:.2f}/{:.2f}GiB",
-+        line += fmt::format(" vram={:.2f}/{:.2f}GiB",
-                             static_cast<double>(s.vram_used_bytes) / k_gib_bytes,
-                             static_cast<double>(s.vram_total_bytes) / k_gib_bytes);
-     }
-@@ -441,7 +441,7 @@ std::string State::format_warnings() const {
+@@ -491,7 +491,7 @@ std::string State::format_warnings() const {
      };
      for (const auto& [name, g] : gates) {
          if (g->warn_off.load(std::memory_order_acquire)) {
@@ -672,7 +672,7 @@ index 043a6fd..452d774 100644
          }
      }
      {
-@@ -455,7 +455,7 @@ std::string State::format_warnings() const {
+@@ -505,7 +505,7 @@ std::string State::format_warnings() const {
                    [](const auto* a, const auto* b) { return a->first < b->first; });
          for (const auto* kv : entries) {
              const NoteEntry& info = kv->second;
@@ -681,25 +681,7 @@ index 043a6fd..452d774 100644
                                   info.reason.empty() ? std::string_view("fallback")
                                                       : std::string_view(info.reason)));
          }
-@@ -488,7 +488,7 @@ std::string format_summary(const RequestScope& scope, const Summary& s) {
- 
-     const int safe_prompt = std::max(0, s.prompt_tokens);
-     const int safe_reused = std::clamp(s.reused_tokens, 0, safe_prompt);
--    std::string line = std::format(
-+    std::string line = fmt::format(
-         "[seppia:perf] decode_graph={} spec_graph={} l2_hints={} prefill_gemm_pin={} "
-         "sliding_l2_split={} moe_mma={} kv_format={} reuse={} reused={} prefilled={} "
-         "generated={} accept={:.2f}/rnd prefill={:.3f}s decode={:.3f}s ttft={:.3f}s total={:.3f}s",
-@@ -496,7 +496,7 @@ std::string format_summary(const RequestScope& scope, const Summary& s) {
-         s.reuse_mode, safe_reused, safe_prompt - safe_reused, s.generated_tokens,
-         accept, s.prefill_s, s.decode_s, s.ttft_s, total_s);
-     if (s.vram_total_bytes > 0) {
--        line += std::format(" vram={:.2f}/{:.2f}GiB",
-+        line += fmt::format(" vram={:.2f}/{:.2f}GiB",
-                             static_cast<double>(s.vram_used_bytes) / k_gib_bytes,
-                             static_cast<double>(s.vram_total_bytes) / k_gib_bytes);
-     }
-@@ -510,12 +510,12 @@ std::string format_warnings(const RequestScope& scope) {
+@@ -546,12 +546,12 @@ std::string format_warnings(const RequestScope& scope) {
          warns += item;
      };
      if (scope.decode_warn_off) {
@@ -714,7 +696,16 @@ index 043a6fd..452d774 100644
                               scope.spec_off_reason.empty() ? std::string("unknown")
                                                             : scope.spec_off_reason));
      }
-@@ -528,7 +528,7 @@ std::string format_warnings(const RequestScope& scope) {
+@@ -562,7 +562,7 @@ std::string format_warnings(const RequestScope& scope) {
+     };
+     for (const auto& [name, sg] : scoped_graphs) {
+         if (sg->warn_off) {
+-            add_warn(std::format("{}=OFF({})", name,
++            add_warn(fmt::format("{}=OFF({})", name,
+                                  sg->off_reason.empty() ? std::string("unknown") : sg->off_reason));
+         }
+     }
+@@ -575,7 +575,7 @@ std::string format_warnings(const RequestScope& scope) {
          };
          for (const auto& [name, g] : gates) {
              if (g->warn_off.load(std::memory_order_acquire)) {
@@ -723,7 +714,7 @@ index 043a6fd..452d774 100644
              }
          }
      }
-@@ -544,20 +544,20 @@ std::string format_warnings(const RequestScope& scope) {
+@@ -591,20 +591,20 @@ std::string format_warnings(const RequestScope& scope) {
                    [](const auto* a, const auto* b) { return a->first < b->first; });
          for (const auto* kv : entries) {
              const NoteEntry& info = kv->second;
@@ -748,7 +739,7 @@ index 043a6fd..452d774 100644
      return warns;
  }
 diff --git a/src/engine/kv_pool.cpp b/src/engine/kv_pool.cpp
-index d57be09..157a097 100644
+index 78382bd..1a0acd7 100644
 --- a/src/engine/kv_pool.cpp
 +++ b/src/engine/kv_pool.cpp
 @@ -6,6 +6,7 @@
@@ -1038,7 +1029,7 @@ index d57be09..157a097 100644
      check_slot_active_locked(slot_id, "release_slot");
      ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
 diff --git a/src/engine/kv_pool.h b/src/engine/kv_pool.h
-index ddc247e..c01378b 100644
+index a3e29fc..5206bfe 100644
 --- a/src/engine/kv_pool.h
 +++ b/src/engine/kv_pool.h
 @@ -36,6 +36,12 @@ struct KvMatchResult {
@@ -1062,7 +1053,7 @@ index ddc247e..c01378b 100644
  };
  
  struct KvPreemptedSlot {
-@@ -176,6 +183,8 @@ class KvPool {
+@@ -180,6 +187,8 @@ class KvPool {
      std::vector<KvCachedBranch> recent_unparked_branches(int min_tokens,
                                                           std::size_t max_branches = 8) const;
  
@@ -1071,7 +1062,7 @@ index ddc247e..c01378b 100644
      std::optional<KvPreemptedSlot> preempt_slot(int32_t slot_id);
      void release_slot(int32_t slot_id);
  
-@@ -224,6 +233,14 @@ class KvPool {
+@@ -228,6 +237,14 @@ class KvPool {
          std::unordered_map<uint64_t, int32_t> children;
      };
  
@@ -1086,7 +1077,7 @@ index ddc247e..c01378b 100644
      struct TierNode {
          int32_t parent = k_invalid_node;
          uint64_t tenant_ns = 0;
-@@ -269,6 +286,16 @@ class KvPool {
+@@ -273,6 +290,16 @@ class KvPool {
                                      std::span<const int32_t> tokens,
                                      std::span<const tier::ImageDigest> images) const noexcept;
      void release_checkpoint_locked(RadixNode& node) noexcept;
@@ -1103,7 +1094,7 @@ index ddc247e..c01378b 100644
      int32_t split_node_locked(int32_t node_id, int32_t split_pages);
      void schedule_evict_if_eligible_locked(int32_t node_id);
      void pin_page_locked(int32_t page_id);
-@@ -319,6 +346,7 @@ class KvPool {
+@@ -323,6 +350,7 @@ class KvPool {
      std::priority_queue<EvictEntry, std::vector<EvictEntry>, std::greater<EvictEntry>> evict_heap_;
      std::vector<int32_t> free_checkpoint_slots_;
      std::vector<int32_t> checkpoint_owner_node_;
@@ -1140,7 +1131,7 @@ index 3c20ffa..a7c523a 100644
                    "KvPool::verify_invariants: alive_radix_nodes_ mismatch");
      require_logic(counted_ckpts + static_cast<int>(free_checkpoint_slots_.size()) ==
 diff --git a/src/engine/live.cpp b/src/engine/live.cpp
-index 45dd033..aa942b2 100644
+index ea1b12a..7acd919 100644
 --- a/src/engine/live.cpp
 +++ b/src/engine/live.cpp
 @@ -1,5 +1,6 @@
@@ -1150,7 +1141,7 @@ index 45dd033..aa942b2 100644
  #include "core/cuda_check.h"
  #include "core/heap.h"
  #include "core/log.h"
-@@ -416,6 +417,36 @@ class LiveEngine final : public Engine {
+@@ -419,6 +420,36 @@ class LiveEngine final : public Engine {
              }
              return {f, t};
          };
@@ -1187,7 +1178,7 @@ index 45dd033..aa942b2 100644
          aux_park_stream_ = cuda::OwnedStream::create(true);
          park_handoff_ev_ = cuda::Event::create(cudaEventDisableTiming);
  
-@@ -669,6 +700,7 @@ class LiveEngine final : public Engine {
+@@ -672,6 +703,7 @@ class LiveEngine final : public Engine {
                                 "drafter does not support VMM RAM parking");
              return false;
          }
@@ -1195,7 +1186,7 @@ index 45dd033..aa942b2 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = true;
-@@ -683,11 +715,20 @@ class LiveEngine final : public Engine {
+@@ -686,11 +718,20 @@ class LiveEngine final : public Engine {
              if (!parked_) return true;
          }
          CUDA_CHECK(cudaSetDevice(device_index_));
@@ -1216,7 +1207,7 @@ index 45dd033..aa942b2 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = false;
-@@ -881,6 +922,8 @@ class LiveEngine final : public Engine {
+@@ -906,6 +947,8 @@ class LiveEngine final : public Engine {
      std::unique_ptr<tier::Store> store_;
      cuda::OwnedStream aux_park_stream_;
      cuda::Event park_handoff_ev_;
@@ -1226,7 +1217,7 @@ index 45dd033..aa942b2 100644
      cuda::PinnedHost park_pinned_stage_;
      bool park_pinned_stage_failed_ = false;
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index 6e02a17..b57c1c9 100644
+index 8a0bc2e..34a0529 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
@@ -1292,7 +1283,7 @@ index 6e02a17..b57c1c9 100644
      ReuseMode reuse = (!radix_tier_hit && match.reused_tokens > 0)
                            ? (match.checkpoint_slot >= 0 ? ReuseMode::checkpoint : ReuseMode::extend)
                            : ReuseMode::none;
-@@ -460,9 +480,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -459,9 +479,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      const int l1_reused = radix_tier_hit ? 0 : match.reused_tokens;
      const int target_reused = tier_hit ? tier_hit->matched_tokens : l1_reused;
@@ -1306,7 +1297,7 @@ index 6e02a17..b57c1c9 100644
  
      KvPoolStats ks = kv_pool_.stats();
      if (!plan::can_admit(ks, page_tokens, unmatched)) {
-@@ -511,8 +533,19 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -510,8 +532,19 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
              runtime_.reset_slot(slot_id);
          }
      } else if (match.checkpoint_slot >= 0) {
@@ -1328,7 +1319,7 @@ index 6e02a17..b57c1c9 100644
      } else if (start_pos == 0) {
          runtime_.reset_slot(slot_id);
      }
-@@ -600,7 +633,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+@@ -599,7 +632,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      }
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
@@ -1337,7 +1328,7 @@ index 6e02a17..b57c1c9 100644
          const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
          const bool worth_implicit_split =
              (aligned_end >= min_ckpt_tokens) &&
-@@ -662,7 +695,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -661,7 +694,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
      }
  
@@ -1346,7 +1337,7 @@ index 6e02a17..b57c1c9 100644
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
          const auto ck = kv_pool_.attach_checkpoint(
-@@ -683,8 +716,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -681,8 +714,25 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              if (!superseded_by_new) park_evicted_checkpoint(*ck.evicted);
          }
          if (ck.checkpoint_slot >= 0) {
@@ -1375,7 +1366,7 @@ index 6e02a17..b57c1c9 100644
                  std::max(active_req.highest_saved_split, split.split_to_save);
          }
 diff --git a/src/engine/loop.h b/src/engine/loop.h
-index 1b4ae83..a48f424 100644
+index ee9262f..becfff6 100644
 --- a/src/engine/loop.h
 +++ b/src/engine/loop.h
 @@ -45,6 +45,8 @@ struct LoopHostOps {
@@ -1387,7 +1378,7 @@ index 1b4ae83..a48f424 100644
  };
  
  struct LoopConfig {
-@@ -256,6 +258,7 @@ class Loop {
+@@ -269,6 +271,7 @@ class Loop {
      bool ensure_pages_for_step(std::span<const KvStepReserveRequest> reqs,
                                 std::vector<KvStepAllocation>& out_allocs);
      void ensure_sealkv_private_page(ActiveReq& ar);
@@ -1396,10 +1387,10 @@ index 1b4ae83..a48f424 100644
      void sync_slot_pages_trimmed(int32_t slot_id, int prev_pages);
      void seal_and_sync(ActiveReq& ar, bool force_seal_tail = false);
 diff --git a/src/engine/loop_decode.cpp b/src/engine/loop_decode.cpp
-index 54bf52e..7c6077b 100644
+index dfea63f..8a83e03 100644
 --- a/src/engine/loop_decode.cpp
 +++ b/src/engine/loop_decode.cpp
-@@ -934,11 +934,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -1023,11 +1023,13 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
          const KvMatchResult match =
              kv_pool_.match_prefix(target->all_tokens, req->image_digests, req->tenant_ns);
          const bool use_l1_match =
@@ -1415,7 +1406,7 @@ index 54bf52e..7c6077b 100644
          if (new_slot_id < 0) {
              req->is_resumed = true;
              {
-@@ -957,11 +959,11 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -1046,11 +1048,11 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
              continue;
          }
  
@@ -1429,7 +1420,7 @@ index 54bf52e..7c6077b 100644
          } else if (start_pos_tokens == 0) {
              runtime_.reset_slot(new_slot_id);
          }
-@@ -980,7 +982,6 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
+@@ -1069,7 +1071,6 @@ void Loop::commit_batch_results(std::span<const std::size_t> decode_indices,
              plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
          runtime_.set_slot_modifiers(new_slot_id, req->sampling, penalty_history);
  
@@ -1438,10 +1429,10 @@ index 54bf52e..7c6077b 100644
          target->prefill_pos = start_pos_tokens;
          target->seq_tokens = start_pos_tokens;
 diff --git a/src/engine/plan.cpp b/src/engine/plan.cpp
-index dd9b7a7..7f0ef9d 100644
+index 90f1ea0..8c8b5f9 100644
 --- a/src/engine/plan.cpp
 +++ b/src/engine/plan.cpp
-@@ -245,10 +245,22 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
+@@ -265,10 +265,22 @@ PoolPlanResult pool(const PoolPlanInput& in) noexcept {
      return out;
  }
  
@@ -1535,10 +1526,10 @@ index 88d771c..72fa48f 100644
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index c4ffb0a..89ca42e 100644
+index e0b6904..0d5353d 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
-@@ -1380,6 +1380,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1348,6 +1348,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
        c0_ratio_(k_default_c0_ratio),
        last_stream_(stream),
        vram_reserve_bytes_(settings.vram_reserve_bytes) {
@@ -1558,10 +1549,10 @@ index c4ffb0a..89ca42e 100644
      cfg_ = load_config(dir);
      ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 35dabdb..26227ef 100644
+index 328848e..7ac6738 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
-@@ -579,8 +579,8 @@ class DFlash2 final : public draft::Drafter {
+@@ -622,8 +622,8 @@ class DFlash2 final : public draft::Drafter {
      draft::Proposal override_proposal(std::span<const int32_t> tokens, Stream stream);
      void set_sampling(int32_t top_k, float top_p) noexcept override;
      bool supports_tree_mode() const noexcept override {
@@ -1572,7 +1563,7 @@ index 35dabdb..26227ef 100644
      }
      void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                         int max_width) noexcept override;
-@@ -726,6 +726,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -772,6 +772,7 @@ class DFlash2 final : public draft::Drafter {
      bool graph_ready_ = false;
      bool tree_graph_ready_ = false;
  
@@ -1581,7 +1572,7 @@ index 35dabdb..26227ef 100644
      float tree_temp_ = 0.0f;
      float tree_depth_decay_ = 0.95f;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index 6e8a96e..c40fc8e 100644
+index ea7c870..21a4648 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
 @@ -37,7 +37,7 @@ enum class ArchFamily : uint8_t {
@@ -1603,10 +1594,10 @@ index 6e8a96e..c40fc8e 100644
  constexpr std::string_view name_of(ArchFamily family) noexcept {
      return lookup_name(k_arch_family_names, family);
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 3aab62d..f439315 100644
+index 7b0fecd..2100f26 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
-@@ -2751,6 +2751,9 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3299,6 +3299,9 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
  
      model::GraphCaptureResult replay{};
      if (allow_graph && graphs_enabled_) {
@@ -1617,7 +1608,7 @@ index 3aab62d..f439315 100644
          if (replay.status == model::GraphReplay::fallback) emit_body();
          model::record_graph_result(metric, replay);
 diff --git a/src/models/qwen4/kernels/ops.cu b/src/models/qwen4/kernels/ops.cu
-index 210c5c7..509bb41 100644
+index 652d489..dfe1617 100644
 --- a/src/models/qwen4/kernels/ops.cu
 +++ b/src/models/qwen4/kernels/ops.cu
 @@ -1,3 +1,4 @@
@@ -1625,7 +1616,7 @@ index 210c5c7..509bb41 100644
  #include "models/qwen4/kernels.h"
  
  #include "core/cuda_check.h"
-@@ -1755,44 +1756,9 @@ __device__ __forceinline__ uint64_t ple_hash_row_id(const PleDeviceParams& p,
+@@ -1953,44 +1954,9 @@ __device__ __forceinline__ uint64_t ple_hash_row_id(const PleDeviceParams& p,
                                                      const int32_t* __restrict__ prev_tokens,
                                                      const int8_t* __restrict__ tree_parent,
                                                      int tok_idx, int head) {
@@ -1674,7 +1665,7 @@ index 210c5c7..509bb41 100644
  
  constexpr int k_ple_uva_warps = 4;
 diff --git a/src/models/qwen4/kernels/slots.cu b/src/models/qwen4/kernels/slots.cu
-index 8ab818c..e325f83 100644
+index 7dd4d75..15590fa 100644
 --- a/src/models/qwen4/kernels/slots.cu
 +++ b/src/models/qwen4/kernels/slots.cu
 @@ -1,3 +1,4 @@
@@ -1682,9 +1673,9 @@ index 8ab818c..e325f83 100644
  #include "models/qwen4/kernels.h"
  
  #include "core/check.h"
-@@ -244,41 +245,9 @@ __device__ __forceinline__ uint64_t ple_hash_slot_row(const PleDeviceParams& p,
-                                                       const int32_t* __restrict__ tokens,
+@@ -276,45 +277,10 @@ __device__ __forceinline__ uint64_t ple_hash_slot_row(const PleDeviceParams& p,
                                                        const int32_t* __restrict__ prev_tokens,
+                                                       const int8_t* __restrict__ tree_parent,
                                                        int row0, int dt, int head) {
 -    const int n_prev = p.ngram_size - 1;
 -    const int target_n = (head / p.heads_per_ngram) + 2;
@@ -1699,7 +1690,11 @@ index 8ab818c..e325f83 100644
 -    for (int s = 1; s < target_n; ++s) {
 -        int32_t t = -1;
 -        if (!cut) {
--            --node;
+-            if (node >= 0) {
+-                node = (tree_parent != nullptr && node < kernels::k_max_tree_nodes)
+-                           ? static_cast<int>(tree_parent[node])
+-                           : (node - 1);
+-            }
 -            if (node >= 0) {
 -                t = tokens[row0 + node];
 -            } else {
@@ -1722,7 +1717,8 @@ index 8ab818c..e325f83 100644
 -    return (mixed % static_cast<uint64_t>(p.head_vocab_sizes[head])) +
 -           static_cast<uint64_t>(p.head_offsets[head]);
 +    const int n_prev = prev_tokens != nullptr ? p.ngram_size - 1 : 0;
-+    return ple_hash_row(p, p.fallback_token_id, tokens + row0, prev_tokens, n_prev, nullptr, dt,
++    const int8_t* parents = dt < kernels::k_max_tree_nodes ? tree_parent : nullptr;
++    return ple_hash_row(p, p.fallback_token_id, tokens + row0, prev_tokens, n_prev, parents, dt,
 +                        head);
  }
  
@@ -1888,10 +1884,10 @@ index 0000000..7a8784d
 +
 +}  // namespace seppia::models::qwen4
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index 1b62f4a..ca4f47f 100644
+index c345ee4..343e360 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
-@@ -106,7 +106,7 @@ const float* Qwen4Runtime::run_step(int m) {
+@@ -107,7 +107,7 @@ const float* Qwen4Runtime::run_step(int m) {
          static_cast<uint8_t>(m), StepHeadKind::dense_logits, StepKind::linear_decode,
          current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + m)),
          1};
@@ -1900,7 +1896,7 @@ index 1b62f4a..ca4f47f 100644
      if (state_->has_ple && !ple_uva) {
          state_->ple_consumed_event[0].record(stream_.get());
          state_->ple_dev_in_use[0] = true;
-@@ -145,7 +145,7 @@ void Qwen4Runtime::run_greedy_step1() {
+@@ -146,7 +146,7 @@ void Qwen4Runtime::run_greedy_step1() {
          StepKind::linear_decode,
          current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + 1)),
          1};
@@ -1909,7 +1905,7 @@ index 1b62f4a..ca4f47f 100644
      if (!fast_greedy) {
          nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
                                    state_->decode_scratch.capacity_bytes(), stream_.get());
-@@ -577,7 +577,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -759,7 +759,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
                          1,
                      };
@@ -1918,40 +1914,47 @@ index 1b62f4a..ca4f47f 100644
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
                          state_->step_in_in_flight = false;
-@@ -689,7 +689,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
-                 paged_slot0, wants_sparse_qsa(round_pos + exec_rows), overlap_ctx_proj);
-             (void)run_step_graph(
+@@ -876,7 +876,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             const auto verify_t0 = std::chrono::steady_clock::now();
+             const model::GraphCaptureResult replay = run_step_graph(
                  StepGraphKey{bucket_rows, head_kind, StepKind::solo_verify_only, step_flags, 1},
 -                !state_->has_ple || ple_uva);
 +                true);
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
-@@ -788,6 +788,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -992,6 +992,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
          for (int i = 0; i < accepted; ++i) {
              committed[static_cast<std::size_t>(i)] = batch_tokens[static_cast<std::size_t>(i + 1)];
          }
 +        SEPPIA_CHECK(next_tok >= 0 && next_tok < model_.vocab_size,
 +                     "qwen4: speculative verifier returned an invalid token");
          committed[static_cast<std::size_t>(accepted)] = next_tok;
- 
-         const int raw_round_len = accepted + 1;
+         validate_sampled_tokens(
+             std::span<const int32_t>(committed.data(), static_cast<std::size_t>(accepted + 1)),
 diff --git a/src/models/qwen4/state.cpp b/src/models/qwen4/state.cpp
-index 40e29b1..88c7f38 100644
+index 8f1f1a1..d3ddc92 100644
 --- a/src/models/qwen4/state.cpp
 +++ b/src/models/qwen4/state.cpp
-@@ -172,7 +172,8 @@ BatchSpec Qwen4Runtime::batch_spec() const noexcept {
+@@ -151,13 +151,12 @@ BatchSpec Qwen4Runtime::batch_spec() const noexcept {
          s.packed_prefill_cap_tokens = std::min(prefill_chunk_cap(), state_->prefill_tok_ring_cap);
      }
      s.has_offloaded_experts = (weights_ != nullptr && weights_->moe_host_layers > 0);
 -    s.supports_device_drafts = (weights_ != nullptr && !weights_->embed_on_host);
 +    s.supports_device_drafts = weights_ != nullptr && !weights_->embed_on_host &&
 +                               (!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr);
+     const int gdn_hd = model_.gdn_head_dim > 0 ? model_.gdn_head_dim : k_gdn_head_dim;
+     const int gdn_ck = model_.gdn_conv_k > 0 ? model_.gdn_conv_k : k_gdn_conv_k;
+     s.supports_batch_trees =
+-        s.supports_device_drafts &&
+-        (!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr) &&
+-        (state_->num_gdn == 0 || (gdn_hd == 128 && gdn_ck == 4));
++        s.supports_device_drafts && (state_->num_gdn == 0 || (gdn_hd == 128 && gdn_ck == 4));
      return s;
  }
  
 diff --git a/src/serve/history.cpp b/src/serve/history.cpp
-index 4344389..427ca70 100644
+index 3b62cb3..9885c67 100644
 --- a/src/serve/history.cpp
 +++ b/src/serve/history.cpp
 @@ -225,7 +225,8 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q,
@@ -1999,10 +2002,10 @@ index e2abfe1..51d5c4d 100644
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
-index fe50223..37f9a1c 100644
+index 7f3c03f..cc1daf9 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
-@@ -20,8 +20,9 @@ using namespace seppia;
+@@ -21,8 +21,9 @@ using namespace seppia;
  
  class FakeBatchRuntime final : public models::ModelRuntime {
    public:
@@ -2014,7 +2017,7 @@ index fe50223..37f9a1c 100644
          cfg_ = ModelConfig::inkling2_mini();
          cfg_.vocab_size = 1024;
      }
-@@ -36,7 +37,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+@@ -37,7 +38,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
      std::string_view family_name() const noexcept override { return "fake_batch"; }
      int vocab_size() const noexcept override { return cfg_.vocab_size; }
      int max_ctx_tokens() const noexcept override { return max_ctx_; }
@@ -2023,7 +2026,7 @@ index fe50223..37f9a1c 100644
      bool has_vision() const noexcept override { return has_vision_override; }
      image::GridSpec vision_grid() const noexcept override {
          return has_vision_override ? image::GridSpec{.tile_px = 32} : image::GridSpec{};
-@@ -330,6 +331,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+@@ -350,6 +351,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
      weights::Policy policy_{};
      models::BatchSpec spec_{};
      int max_ctx_ = 4096;
@@ -2031,7 +2034,7 @@ index fe50223..37f9a1c 100644
      draft::Drafter* drafter_ = nullptr;
      std::array<int, 2> widths_{1, 4};
      std::vector<SlotState> slot_state_;
-@@ -661,6 +663,79 @@ void test_loop_checkpoint_warm_and_clear_caches() {
+@@ -683,6 +685,79 @@ void test_loop_checkpoint_warm_and_clear_caches() {
      SEPPIA_TEST_EQ(reused, 0);
  }
  
@@ -2111,7 +2114,7 @@ index fe50223..37f9a1c 100644
  models::BatchSpec make_qwen4_capability_spec() noexcept {
      constexpr std::size_t k_kib = std::size_t{1} << 10;
      constexpr std::size_t k_mib = std::size_t{1} << 20;
-@@ -2266,6 +2341,7 @@ int main() {
+@@ -2654,6 +2729,7 @@ int main() {
          test_loop_concurrent_c8_and_spec_verify();
          test_loop_slot_error_isolation_and_preemption();
          test_loop_checkpoint_warm_and_clear_caches();
@@ -2120,10 +2123,10 @@ index fe50223..37f9a1c 100644
          test_loop_dormant_constraint_and_idle_slot0_extend();
          test_loop_3tier_warm_bg_park_force_park_and_restart();
 diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
-index f2c6d8a..afe0291 100644
+index 12eb7e2..ae26040 100644
 --- a/tests/cpu/models_kv_pool.cpp
 +++ b/tests/cpu/models_kv_pool.cpp
-@@ -390,6 +390,84 @@ void test_leave_one_token_and_checkpointed_branch_mode() {
+@@ -398,6 +398,84 @@ void test_leave_one_token_and_checkpointed_branch_mode() {
      pool.verify_invariants();
  }
  
@@ -2208,7 +2211,7 @@ index f2c6d8a..afe0291 100644
  void test_32k_radix_lookup_latency() {
      KvPoolConfig cfg{};
      cfg.page_tokens = 16;
-@@ -798,6 +876,7 @@ int main() {
+@@ -806,6 +884,7 @@ int main() {
          test_two_image_identical_placeholder_isolation();
          test_tenant_isolation_modes();
          test_leave_one_token_and_checkpointed_branch_mode();
@@ -2217,10 +2220,10 @@ index f2c6d8a..afe0291 100644
          test_64_active_slots_and_preferred_slot();
          test_min_heap_lowest_page_allocation_and_tail_trim();
 diff --git a/tests/cpu/models_qwen4.cpp b/tests/cpu/models_qwen4.cpp
-index 9b7bf5c..b89b2da 100644
+index 7d38bbe..81e5114 100644
 --- a/tests/cpu/models_qwen4.cpp
 +++ b/tests/cpu/models_qwen4.cpp
-@@ -503,6 +503,8 @@ void test_ple_direct_io_parity() {
+@@ -531,6 +531,8 @@ void test_ple_direct_io_parity() {
              parallel_ids[i] = static_cast<int32_t>((i * 53u + 11u) % k_total_rows);
          }
          verify_direct_vs_mmap_parity(pp, bundle, parallel_ids, false);
@@ -2230,7 +2233,7 @@ index 9b7bf5c..b89b2da 100644
  
      {
 diff --git a/tests/cpu/serve_stats_http.cpp b/tests/cpu/serve_stats_http.cpp
-index ed5ed65..dbf44af 100644
+index ca8bdc1..2f06f8d 100644
 --- a/tests/cpu/serve_stats_http.cpp
 +++ b/tests/cpu/serve_stats_http.cpp
 @@ -4,6 +4,7 @@
@@ -2284,7 +2287,7 @@ index ed5ed65..dbf44af 100644
  void test_http_endpoints_and_completions() {
      const text::ChatFormat fmt = make_inkling2_test_format();
      FakeConfig cfg = make_reply_cfg("inkling-2-mini-test", fmt, inkling_reply("step 1", "Hello from seppia!"), 32768);
-@@ -919,6 +949,7 @@ void test_api_key_auth() {
+@@ -965,6 +995,7 @@ void test_admin_sse_sample_and_ui_copy() {
  
  int main() {
      return seppia::test::run("serve_stats_http", [] {
