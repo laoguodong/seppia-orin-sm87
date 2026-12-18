@@ -1,7 +1,7 @@
 Upstream Repo:    https://github.com/sfumato-ai/seppia
-Upstream Version: v0.8.0 (main through PR #327)
-Upstream Commit:  eeb73bc5a544d502c0d9baa74c0c519aa0f18e50
-commit=eeb73bc5a544d502c0d9baa74c0c519aa0f18e50
+Upstream Version: main (through commit 2162924265c009b940d0501c55352ad3390ffd7a)
+Upstream Commit:  2162924265c009b940d0501c55352ad3390ffd7a
+commit=2162924265c009b940d0501c55352ad3390ffd7a
 Upstream License: Business Source License 1.1 (BUSL-1.1)
 
 Target Hardware:  NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
