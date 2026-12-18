@@ -1740,10 +1740,54 @@ index 88d771c..72fa48f 100644
  
  class Scheduler {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index e0b6904..4422895 100644
+index e0b6904..ea5d0c6 100644
 --- a/src/models/common/dflash2.cpp
 +++ b/src/models/common/dflash2.cpp
-@@ -1348,6 +1348,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -43,6 +43,24 @@ constexpr float k_default_c0_ratio = 0.80f;
+ constexpr int k_min_selector_top_k = 16;
+ constexpr int k_suffix_t1_min_len = 8;
+ 
++struct Qwen4SegSpec {
++    static constexpr int k_en_core_end = 32768;
++    static constexpr int k_en_end = 65536;
++    static constexpr int k_cjk_beg = 95712;       // 16-row aligned; includes '的' (95726)
++    static constexpr int k_cjk_core_end = 121344; // 16-row aligned; core high-freq CJK
++    static constexpr int k_cjk_full_end = 148352; // 16-row aligned; full [95712,148352) CJK
++    static constexpr int k_tail_len = 512;
++    static constexpr std::array<int, 6> k_tier_vocabs = {
++        33792, 59424, 66560, 92192, 122368, 149376,
++    };
++
++    static bool enabled(int valid_vocab) noexcept {
++        return (env::integer_or("SEPPIA_DFLASH2_SEGMENTS", 1) != 0) &&
++               (valid_vocab >= 248080) && ((valid_vocab & 15) == 0) &&
++               (k_cjk_full_end + 4096 < valid_vocab);
++    }
++};
++
+ struct DraftView {
+     const Config* cfg = nullptr;
+     int ring_slots = 0;
+@@ -69,6 +87,8 @@ struct DraftView {
+     const __nv_bfloat16* embed_stage_dev = nullptr;
+     const void* compact_q4_dev = nullptr;
+     int compact_q4_prefix_vocab = 0;
++    int compact_q4_skip_at_tile = 0;
++    int compact_q4_skip_delta_tiles = 0;
+     bool tree_mode = false;
+ };
+ 
+@@ -555,7 +575,8 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
+                 kernels::q4_lm_head_topk(pred_hidden.data, num_pred, hidden, v.compact_q4_dev,
+                                          v.compact_q4_prefix_vocab, hw, v.valid_vocab, top_k,
+                                          q8_qs.data, q8_d.data, stage_vals.data, stage_ids.data,
+-                                         c.stream);
++                                         c.stream, v.compact_q4_skip_at_tile,
++                                         v.compact_q4_skip_delta_tiles);
+                 kernels::topk_merge(stage_vals.data, stage_ids.data, num_pred, n_blocks, top_k,
+                                     cfg.output_multiplier, pre_cap, cand_ids.data,
+                                     unary_logits.data, c.stream, hw.row_map);
+@@ -1348,6 +1369,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
        c0_ratio_(k_default_c0_ratio),
        last_stream_(stream),
        vram_reserve_bytes_(settings.vram_reserve_bytes) {
@@ -1762,7 +1806,330 @@ index e0b6904..4422895 100644
      const std::filesystem::path dir = resolve_dflash2_path(settings, model_path);
      cfg_ = load_config(dir);
      ring_slots_ = cfg_.effective_ring_slots(max_ctx_tokens);
-@@ -2767,12 +2779,26 @@ void DFlash2::set_suffix_hint(int match_len, std::span<const int32_t> tokens) no
+@@ -1397,12 +1430,22 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+     }
+     if (shared_weights.unembed.format != weights::DenseFormat::exl3) {
+         const ShortlistTierPlan plan = plan_shortlist_tiers(valid_vocab_, cfg_.selector_top_k);
++        std::vector<int> meas_vocabs;
+         if (plan.count > 1) {
++            for (int t = 0; t < plan.count - 1; ++t) {
++                meas_vocabs.push_back(plan.vocabs[static_cast<std::size_t>(t)]);
++            }
++        }
++        if (Qwen4SegSpec::enabled(valid_vocab_)) {
++            for (int tv : Qwen4SegSpec::k_tier_vocabs) {
++                meas_vocabs.push_back(tv);
++            }
++        }
++        if (!meas_vocabs.empty()) {
+             static constexpr int32_t k_sentinel_row = 0;
+             weights::Dense mapped_unembed = shared_weights.unembed;
+             mapped_unembed.row_map = &k_sentinel_row;
+-            for (int t = 0; t < plan.count - 1; ++t) {
+-                const int tv = plan.vocabs[static_cast<std::size_t>(t)];
++            for (int tv : meas_vocabs) {
+                 for (const auto& [slot_count, block_tokens] : k_measure_shapes) {
+                     if (slot_count > 0 && block_tokens < 2) continue;
+                     draft_ws = std::max(
+@@ -1724,6 +1767,9 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+         fp = math::hash_combine(fp, static_cast<uint64_t>(pinned_tail_count_));
+         fp = math::hash_combine(fp, static_cast<uint64_t>(k_exl3_shortlist_hot_strips));
+         fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
++    } else if (segmented_shortlist_) {
++        fp = math::hash_combine(fp, math::fnv1a64("shortlist.qwen4_seg.v2"));
++        fp = math::hash_combine(fp, static_cast<uint64_t>(num_tiers_));
+     }
+     fingerprint_hash_ = fp;
+ 
+@@ -1743,6 +1789,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+         } else {
+             exl3_note = ", exl3_strips=off";
+         }
++    } else if (num_tiers_ > 1) {
++        exl3_note = segmented_shortlist_ ? ", shortlist=qwen4_seg(" : ", shortlist=prefix(";
++        for (int t = 0; t < num_tiers_; ++t) {
++            if (t > 0) exl3_note.push_back('/');
++            exl3_note += std::to_string(tiers_[static_cast<std::size_t>(t)].vocab);
++        }
++        exl3_note += ", q4=" + std::to_string(compact_q4_vocab_) + ")";
+     }
+     char msg[512];
+     const std::string_view wf_name = weights::name_of(weight_format_);
+@@ -1883,7 +1936,7 @@ void DFlash2::init_shortlist(Stream stream) {
+                 host_init[off + static_cast<std::size_t>(st.prefix_strips + i)] =
+                     pinned_tail_begin_ + i;
+             }
+-            const uint8_t bit = static_cast<uint8_t>(1u << t);
++            const uint16_t bit = static_cast<uint16_t>(1u << t);
+             for (int s = 0; s < k_exl3_shortlist_hot_strips; ++s) {
+                 const int32_t sid = st.prefix_strips + s;
+                 host_init[off + static_cast<std::size_t>(st.hot_offset + s)] = sid;
+@@ -1900,28 +1953,110 @@ void DFlash2::init_shortlist(Stream stream) {
+         return;
+     }
+ 
+-    const ShortlistTierPlan plan =
+-        (vocab_override_ == 0 && shared_.unembed.row_map == nullptr)
+-            ? plan_shortlist_tiers(valid_vocab_, cfg_.selector_top_k)
+-            : ShortlistTierPlan{{{vocab_override_ > 0 ? vocab_override_ : valid_vocab_}}, 1};
+-    if (plan.count <= 1) {
+-        const int v = plan.vocabs[0];
+-        tiers_[0] = ShortlistTier{v, v, const_cast<int32_t*>(shared_.unembed.row_map), 0};
+-        num_tiers_ = 1;
+-        return;
+-    }
++    hot_init_base_.fill(0);
++    segmented_shortlist_ = false;
++    struct VocabSpan {
++        int beg = 0;
++        int end = 0;
++    };
++    struct TierPlan {
++        int hot_offset = 0;
++        int hot_init_base = 0;
++        int q4_skip_at_tile = 0;
++        int q4_skip_delta_tiles = 0;
++        int q4_required_vocab = 0;
++        std::array<VocabSpan, 6> spans{};
++        int span_count = 0;
++    };
++
++    const bool allow_pruned = (vocab_override_ == 0 && shared_.unembed.row_map == nullptr);
++    const bool use_qwen4_segments = allow_pruned && Qwen4SegSpec::enabled(valid_vocab_);
+ 
+-    const int pruned_tiers = plan.count - 1;
++    std::array<TierPlan, k_max_shortlist_tiers - 1> plans{};
++    int pruned_tiers = 0;
+     std::size_t map_elems = 0;
+-    for (int t = 0; t < pruned_tiers; ++t) {
+-        const int tv = plan.vocabs[static_cast<std::size_t>(t)];
+-        tiers_[static_cast<std::size_t>(t)] =
+-            ShortlistTier{tv, tv - k_shortlist_hot_slots, nullptr, 0};
+-        map_elems += static_cast<std::size_t>(tv);
++    if (use_qwen4_segments) {
++        segmented_shortlist_ = true;
++        const int tail_beg = valid_vocab_ - Qwen4SegSpec::k_tail_len;
++        const int s0_len = Qwen4SegSpec::k_en_core_end + Qwen4SegSpec::k_tail_len;
++        const int cjk_core_len = Qwen4SegSpec::k_cjk_core_end - Qwen4SegSpec::k_cjk_beg;
++        const int en_ext_len = Qwen4SegSpec::k_en_end - Qwen4SegSpec::k_en_core_end;
++        const int tech_en_len = Qwen4SegSpec::k_cjk_beg - Qwen4SegSpec::k_en_end;
++        const int cjk_rare_len = Qwen4SegSpec::k_cjk_full_end - Qwen4SegSpec::k_cjk_core_end;
++
++        const VocabSpan s_en0{0, Qwen4SegSpec::k_en_core_end};
++        const VocabSpan s_tail{tail_beg, valid_vocab_};
++        const VocabSpan s_cjk1{Qwen4SegSpec::k_cjk_beg, Qwen4SegSpec::k_cjk_core_end};
++        const VocabSpan s_en2{Qwen4SegSpec::k_en_core_end, Qwen4SegSpec::k_en_end};
++        const VocabSpan s_tech3{Qwen4SegSpec::k_en_end, Qwen4SegSpec::k_cjk_beg};
++        const VocabSpan s_cjk4{Qwen4SegSpec::k_cjk_core_end, Qwen4SegSpec::k_cjk_full_end};
++
++        const int t0_off = s0_len;
++        const int t1_off = t0_off + cjk_core_len;
++        const int t2_off = t0_off + en_ext_len;
++        const int t3_off = t1_off + en_ext_len;
++        const int t4_off = t3_off + tech_en_len;
++        const int t5_off = t4_off + cjk_rare_len;
++
++        plans[0] = TierPlan{t0_off, Qwen4SegSpec::k_en_core_end, 0, 0, t0_off, {s_en0, s_tail}, 2};
++        plans[1] = TierPlan{
++            t1_off, Qwen4SegSpec::k_cjk_core_end, 0, 0, t1_off, {s_en0, s_tail, s_cjk1}, 3};
++        plans[2] = TierPlan{t2_off,
++                            Qwen4SegSpec::k_en_end,
++                            t0_off >> 4,
++                            cjk_core_len >> 4,
++                            t3_off,
++                            {s_en0, s_tail, s_en2},
++                            3};
++        plans[3] = TierPlan{
++            t3_off, Qwen4SegSpec::k_en_end, 0, 0, t3_off, {s_en0, s_tail, s_cjk1, s_en2}, 4};
++        plans[4] = TierPlan{
++            t4_off, Qwen4SegSpec::k_cjk_core_end, 0, 0, t4_off,
++            {s_en0, s_tail, s_cjk1, s_en2, s_tech3}, 5};
++        plans[5] = TierPlan{t5_off,
++                            Qwen4SegSpec::k_cjk_full_end,
++                            0,
++                            0,
++                            t5_off,
++                            {s_en0, s_tail, s_cjk1, s_en2, s_tech3, s_cjk4},
++                            6};
++
++        pruned_tiers = 6;
++        for (int t = 0; t < pruned_tiers; ++t) {
++            const auto tu = static_cast<std::size_t>(t);
++            const TierPlan& pl = plans[tu];
++            const int tv = pl.hot_offset + k_shortlist_hot_slots;
++            tiers_[tu] = ShortlistTier{tv, pl.hot_offset, nullptr, 0, 0, 0, nullptr,
++                                       pl.q4_skip_at_tile, pl.q4_skip_delta_tiles,
++                                       pl.q4_required_vocab};
++            hot_init_base_[tu] = pl.hot_init_base;
++            map_elems += static_cast<std::size_t>(tv);
++        }
++    } else {
++        const ShortlistTierPlan plan =
++            allow_pruned
++                ? plan_shortlist_tiers(valid_vocab_, cfg_.selector_top_k)
++                : ShortlistTierPlan{{{vocab_override_ > 0 ? vocab_override_ : valid_vocab_}}, 1};
++        if (plan.count <= 1) {
++            const int v = plan.vocabs[0];
++            tiers_[0] = ShortlistTier{v, v, const_cast<int32_t*>(shared_.unembed.row_map), 0};
++            num_tiers_ = 1;
++            return;
++        }
++        pruned_tiers = plan.count - 1;
++        for (int t = 0; t < pruned_tiers; ++t) {
++            const auto tu = static_cast<std::size_t>(t);
++            const int tv = plan.vocabs[tu];
++            const int hot_off = tv - k_shortlist_hot_slots;
++            tiers_[tu] = ShortlistTier{tv, hot_off, nullptr, 0, 0, 0, nullptr, 0, 0, hot_off};
++            plans[tu] = TierPlan{hot_off, hot_off, 0, 0, hot_off, {VocabSpan{0, hot_off}}, 1};
++            hot_init_base_[tu] = hot_off;
++            map_elems += static_cast<std::size_t>(tv);
++        }
+     }
+     tiers_[static_cast<std::size_t>(pruned_tiers)] =
+         ShortlistTier{valid_vocab_, valid_vocab_, nullptr, 0};
+-    num_tiers_ = plan.count;
++    num_tiers_ = pruned_tiers + 1;
+     shortlist_map_dev_ =
+         static_cast<int32_t*>(heap_.alloc(map_elems * sizeof(int32_t), 256));
+     const std::size_t hot_pin_bytes =
+@@ -1932,49 +2067,63 @@ void DFlash2::init_shortlist(Stream stream) {
+     }
+     shortlist_hot_pinned_ =
+         pinned ? std::move(*pinned) : cuda::PinnedHost::unpinned(hot_pin_bytes);
+-    hot_mask_.assign(static_cast<std::size_t>(valid_vocab_), 0u);
++    hot_mask_.assign(static_cast<std::size_t>(valid_vocab_), uint16_t{0});
+ 
+     std::vector<int32_t> host_init(map_elems);
+     std::size_t off = 0;
+     for (int t = 0; t < pruned_tiers; ++t) {
+-        ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
++        const auto tu = static_cast<std::size_t>(t);
++        ShortlistTier& st = tiers_[tu];
++        const TierPlan& plan = plans[tu];
+         st.row_map_dev = shortlist_map_dev_ + off;
+-        for (int i = 0; i < st.vocab; ++i) {
+-            host_init[off + static_cast<std::size_t>(i)] = i;
++        const uint16_t static_bit = static_cast<uint16_t>(256u << t);
++        int write_idx = 0;
++        for (int si = 0; si < plan.span_count; ++si) {
++            const VocabSpan& sp = plan.spans[static_cast<std::size_t>(si)];
++            for (int phys = sp.beg; phys < sp.end; ++phys) {
++                host_init[off + static_cast<std::size_t>(write_idx++)] = phys;
++                hot_mask_[static_cast<std::size_t>(phys)] |= static_bit;
++            }
+         }
+-        const uint8_t bit = static_cast<uint8_t>(1u << t);
++        const uint16_t bit = static_cast<uint16_t>(1u << t);
+         for (int s = 0; s < k_shortlist_hot_slots; ++s) {
+-            const int32_t tok = st.hot_offset + s;
+-            hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = tok;
++            const int32_t tok = plan.hot_init_base + s;
++            host_init[off + static_cast<std::size_t>(st.hot_offset + s)] = tok;
++            hot_ring_[tu][static_cast<std::size_t>(s)] = tok;
+             hot_mask_[static_cast<std::size_t>(tok)] |= bit;
+         }
+-        hot_cursor_[static_cast<std::size_t>(t)] = 0;
+-        hot_gen_[static_cast<std::size_t>(t)] = 0;
++        hot_cursor_[tu] = 0;
++        hot_gen_[tu] = 0;
+         off += static_cast<std::size_t>(st.vocab);
+     }
+     CUDA_CHECK(cudaMemcpyAsync(shortlist_map_dev_, host_init.data(), map_elems * sizeof(int32_t),
+                                cudaMemcpyHostToDevice, stream));
+     if (kernels::supports_compact_q4_head(shared_.unembed) && num_tiers_ > 1 && max_tokens_ >= 1 &&
+         cfg_.selector_top_k <= k_q4_max_top_k) {
+-        const int pref_tier = std::min(1, num_tiers_ - 2);
++        const int max_q4_tier =
++            use_qwen4_segments ? (num_tiers_ - 2) : std::min(1, num_tiers_ - 2);
+         std::size_t free_bytes = 0;
+         std::size_t total_bytes = 0;
+         CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
+         int chosen_vocab = 0;
+         std::size_t chosen_bytes = 0;
+-        for (int t = pref_tier; t >= 0; --t) {
+-            const int cand_vocab = tiers_[static_cast<std::size_t>(t)].hot_offset;
++        const int32_t* chosen_row_map = nullptr;
++        for (int t = max_q4_tier; t >= 0; --t) {
++            const ShortlistTier& qst = tiers_[static_cast<std::size_t>(t)];
++            if (use_qwen4_segments && qst.q4_skip_delta_tiles > 0) continue;
++            const int cand_vocab = qst.hot_offset;
+             const std::size_t cand_bytes = q4_lm_head_bytes(cand_vocab, shared_.unembed.cols);
+             if (should_build_compact_q4(free_bytes, vram_reserve_bytes_, cand_bytes)) {
+                 chosen_vocab = cand_vocab;
+                 chosen_bytes = cand_bytes;
++                chosen_row_map = use_qwen4_segments ? qst.row_map_dev : nullptr;
+                 break;
+             }
+         }
+         if (chosen_vocab > 0) {
+             compact_q4_buf_ = cuda::DeviceBuffer(chosen_bytes);
+             kernels::repack_to_q4_tiles(shared_.unembed, chosen_vocab, compact_q4_buf_.data(),
+-                                        stream);
++                                        stream, chosen_row_map);
+             compact_q4_vocab_ = chosen_vocab;
+         } else {
+             perf::state().note("dflash2_compact_q4_skipped_vram",
+@@ -2006,18 +2155,20 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+         }
+         for (int t = 0; t < pruned_tiers; ++t) {
+             const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
++            const uint16_t static_bit = static_cast<uint16_t>(256u << t);
+             bool covered = exl3_strip_mode_
+                                ? ((key < st.prefix_strips) || (key >= pinned_tail_begin_))
+-                               : (key < st.hot_offset);
++                               : ((hot_mask_[static_cast<std::size_t>(key)] & static_bit) != 0u);
+             if (!covered) {
+-                const uint8_t bit = static_cast<uint8_t>(1u << t);
++                const uint16_t bit = static_cast<uint16_t>(1u << t);
+                 covered = (hot_mask_[static_cast<std::size_t>(key)] & bit) != 0u;
+                 if (!covered) {
+                     const int cur = hot_cursor_[static_cast<std::size_t>(t)];
+                     const int32_t evicted =
+                         hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(cur)];
+                     if (evicted >= 0 && evicted < key_limit) {
+-                        hot_mask_[static_cast<std::size_t>(evicted)] &= static_cast<uint8_t>(~bit);
++                        hot_mask_[static_cast<std::size_t>(evicted)] &=
++                            static_cast<uint16_t>(~bit);
+                     }
+                     hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(cur)] = key;
+                     hot_mask_[static_cast<std::size_t>(key)] |= bit;
+@@ -2216,9 +2367,12 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode, int num_s
+         dv.params = params_dev_;
+     }
+     if (compact_q4_buf_.data() != nullptr && st.hot_offset > 0 &&
+-        st.hot_offset <= compact_q4_vocab_ && st.row_map_dev != nullptr) {
++        st.q4_required_vocab > 0 && st.q4_required_vocab <= compact_q4_vocab_ &&
++        st.row_map_dev != nullptr) {
+         dv.compact_q4_dev = compact_q4_buf_.data();
+         dv.compact_q4_prefix_vocab = st.hot_offset;
++        dv.compact_q4_skip_at_tile = st.q4_skip_at_tile;
++        dv.compact_q4_skip_delta_tiles = st.q4_skip_delta_tiles;
+     }
+     run_draft_graph(dv, c);
+     if (!c.is_measuring()) {
+@@ -2472,9 +2626,9 @@ void DFlash2::rebuild_hot_mask() noexcept {
+     const int pruned_tiers = num_tiers_ - 1;
+     const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
+     const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
+-    std::fill(hot_mask_.begin(), hot_mask_.end(), uint8_t{0});
++    for (uint16_t& m : hot_mask_) m &= uint16_t{0xFF00u};
+     for (int t = 0; t < pruned_tiers; ++t) {
+-        const uint8_t bit = static_cast<uint8_t>(1u << t);
++        const uint16_t bit = static_cast<uint16_t>(1u << t);
+         const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
+         for (int s = 0; s < hot_slots; ++s) {
+             const int32_t id = ring[static_cast<std::size_t>(s)];
+@@ -2504,7 +2658,8 @@ void DFlash2::reset(Stream stream) {
+             exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
+         for (int t = 0; t < pruned_tiers; ++t) {
+             const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
+-            const int base = exl3_strip_mode_ ? st.prefix_strips : st.hot_offset;
++            const int base = exl3_strip_mode_ ? st.prefix_strips
++                                             : hot_init_base_[static_cast<std::size_t>(t)];
+             for (int s = 0; s < hot_slots; ++s) {
+                 hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
+             }
+@@ -2767,12 +2922,26 @@ void DFlash2::set_suffix_hint(int match_len, std::span<const int32_t> tokens) no
      }
  }
  
@@ -1790,7 +2157,7 @@ index e0b6904..4422895 100644
  
      constexpr int32_t k_df2_meta_magic = 0x44463231;
      constexpr int32_t k_df2_meta_ver = 1;
-@@ -2807,13 +2833,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -2807,13 +2976,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
@@ -1806,10 +2173,56 @@ index e0b6904..4422895 100644
  
  std::vector<ConstDeviceSpan> DFlash2::checkpoint_read_spans() const {
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 328848e..d8ec0e0 100644
+index 328848e..3261f98 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
-@@ -622,8 +622,8 @@ class DFlash2 final : public draft::Drafter {
+@@ -35,7 +35,7 @@ namespace seppia::dflash2 {
+ inline constexpr int k_max_block_size = 16;
+ inline constexpr int k_max_batch_draft_slots = 16;
+ inline constexpr int k_max_batch_draft_rows = 64;
+-inline constexpr int k_max_batch_draft_graphs = 64;
++inline constexpr int k_max_batch_draft_graphs = 128;
+ inline constexpr int k_max_batch_layers = 16;
+ inline constexpr float k_draft_temp_scale = 0.80f;
+ inline constexpr int k_max_top_k = 32;
+@@ -49,7 +49,8 @@ inline constexpr int k_q4_topk_max_blocks = 256;
+ inline constexpr int k_q4_max_top_k = 16;
+ inline constexpr int k_shortlist_tier0 = 98304;
+ inline constexpr int k_shortlist_hot_slots = 512;
+-inline constexpr int k_max_shortlist_tiers = 4;
++inline constexpr int k_max_prefix_shortlist_tiers = 4;
++inline constexpr int k_max_shortlist_tiers = 7;
+ inline constexpr std::size_t k_compact_q4_vram_headroom_bytes = std::size_t{256} << 20;
+ inline constexpr int k_exl3_shortlist_hot_strips = 64;
+ inline constexpr int k_exl3_shortlist_tail_strips = 4;
+@@ -104,7 +105,7 @@ constexpr ShortlistTierPlan plan_shortlist_tiers(int valid_vocab, int selector_t
+         return plan;
+     }
+     auto push_tier = [&](int v) {
+-        if (plan.count >= k_max_shortlist_tiers - 1) return;
++        if (plan.count >= k_max_prefix_shortlist_tiers - 1) return;
+         if (v <= k_shortlist_hot_slots + selector_top_k) return;
+         if (v > valid_vocab - k_min_margin) return;
+         if (plan.count > 0 &&
+@@ -448,13 +449,15 @@ bool supports_compact_q4_head(const weights::Dense& w) noexcept;
+ 
+ bool supports_q4_lm_head_topk(const weights::Dense& w, int m, int top_k) noexcept;
+ 
+-void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream);
++void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream,
++                          const int32_t* prefix_row_map = nullptr);
+ 
+ void prewarm_topk_attributes();
+ 
+ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
+                      const weights::Dense& hot_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
+-                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream);
++                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream,
++                     int skip_at_tile = 0, int skip_delta_tiles = 0);
+ 
+ void grouped_conv_add_norm(const __nv_bfloat16* x, const __nv_bfloat16* delta,
+                            const __nv_bfloat16* base, const __nv_bfloat16* norm_w,
+@@ -622,8 +625,8 @@ class DFlash2 final : public draft::Drafter {
      draft::Proposal override_proposal(std::span<const int32_t> tokens, Stream stream);
      void set_sampling(int32_t top_k, float top_p) noexcept override;
      bool supports_tree_mode() const noexcept override {
@@ -1820,7 +2233,7 @@ index 328848e..d8ec0e0 100644
      }
      void set_tree_mode(bool enabled, float tree_temp, float depth_decay,
                         int max_width) noexcept override;
-@@ -637,6 +637,9 @@ class DFlash2 final : public draft::Drafter {
+@@ -637,6 +640,9 @@ class DFlash2 final : public draft::Drafter {
      void warm_slots(std::span<const int> slot_counts, int verify_row_cap, Stream stream,
                      std::size_t vram_floor_bytes = 0) override;
      void reset_slot(int32_t slot_id, Stream stream) override;
@@ -1830,7 +2243,31 @@ index 328848e..d8ec0e0 100644
      void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override;
      void observe_slot(int32_t slot_id, int start_token_pos, std::span<const int32_t> tokens,
                        const uint16_t* taps_bf16_dev, Stream stream) override;
-@@ -759,10 +762,19 @@ class DFlash2 final : public draft::Drafter {
+@@ -662,6 +668,9 @@ class DFlash2 final : public draft::Drafter {
+         int prefix_strips = 0;
+         int map_strips = 0;
+         int32_t* strip_map_dev = nullptr;
++        int q4_skip_at_tile = 0;
++        int q4_skip_delta_tiles = 0;
++        int q4_required_vocab = 0;
+     };
+ 
+     void init_shortlist(Stream stream);
+@@ -742,10 +751,12 @@ class DFlash2 final : public draft::Drafter {
+     int shortlist_pin_phase_ = 0;
+     int32_t* shortlist_map_dev_ = nullptr;
+     cuda::PinnedHost shortlist_hot_pinned_{};
+-    std::vector<uint8_t> hot_mask_;
++    std::vector<uint16_t> hot_mask_;
+     std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring_{};
+     std::array<int, k_max_shortlist_tiers - 1> hot_cursor_{};
++    std::array<int, k_max_shortlist_tiers - 1> hot_init_base_{};
+     std::array<uint32_t, k_max_shortlist_tiers - 1> hot_gen_{};
++    bool segmented_shortlist_ = false;
+     int obs_count_ = 0;
+     int win_pos_ = 0;
+     std::array<uint32_t, k_max_shortlist_tiers - 1> miss_mask_{};
+@@ -759,10 +770,19 @@ class DFlash2 final : public draft::Drafter {
          std::array<std::array<int32_t, k_shortlist_hot_slots>, k_max_shortlist_tiers - 1> hot_ring{};
      };
  
@@ -1850,7 +2287,7 @@ index 328848e..d8ec0e0 100644
      ShortlistState ckpt_shortlist_{};
      std::vector<int32_t> ckpt_ctx_meta_;
  
-@@ -772,6 +784,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -772,6 +792,7 @@ class DFlash2 final : public draft::Drafter {
      bool graph_ready_ = false;
      bool tree_graph_ready_ = false;
  
@@ -1858,6 +2295,335 @@ index 328848e..d8ec0e0 100644
      bool tree_mode_ = false;
      float tree_temp_ = 0.0f;
      float tree_depth_decay_ = 0.95f;
+diff --git a/src/models/common/dflash2_kernels.cu b/src/models/common/dflash2_kernels.cu
+index 6477626..aff16fb 100644
+--- a/src/models/common/dflash2_kernels.cu
++++ b/src/models/common/dflash2_kernels.cu
+@@ -1279,8 +1279,8 @@ __device__ __forceinline__ void decode_s8tc_word4(uint32_t word, float dw, float
+ 
+ template <weights::DenseFormat Fmt>
+ __global__ void __launch_bounds__(128)
+-repack_row_major_to_q4_tiles_kernel(weights::Dense w, int max_rows,
+-                                    Q4BlockTile* __restrict__ dst_tiles) {
++repack_row_major_to_q4_tiles_kernel(weights::Dense w, const int32_t* __restrict__ row_map,
++                                    int max_rows, Q4BlockTile* __restrict__ dst_tiles) {
+     using Tile = seppia::kernels::dense::WeightTile<Fmt>;
+     const int n_blks = w.cols >> 5;
+     const int n_tiles = (max_rows + 15) >> 4;
+@@ -1299,15 +1299,17 @@ repack_row_major_to_q4_tiles_kernel(weights::Dense w, int max_rows,
+         float v_lo[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+         float v_hi[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+         if (r < max_rows) {
+-            const float rs = Tile::load_row_scale(w, r);
++            const int phys = (row_map != nullptr) ? seppia::kernels::ld_ro_weight_i32(row_map + r)
++                                                  : r;
++            const float rs = Tile::load_row_scale(w, phys);
+             float buf8[8];
+             const typename Tile::BlockState st_lo =
+-                Tile::load_block(w, r, col_lo / Tile::k_block_k);
++                Tile::load_block(w, phys, col_lo / Tile::k_block_k);
+             Tile::decode8_f32(st_lo, col_lo % Tile::k_block_k, buf8);
+ #pragma unroll
+             for (int j = 0; j < 4; ++j) v_lo[j] = (hi4 ? buf8[4 + j] : buf8[j]) * rs;
+             const typename Tile::BlockState st_hi =
+-                Tile::load_block(w, r, col_hi / Tile::k_block_k);
++                Tile::load_block(w, phys, col_hi / Tile::k_block_k);
+             Tile::decode8_f32(st_hi, col_hi % Tile::k_block_k, buf8);
+ #pragma unroll
+             for (int j = 0; j < 4; ++j) v_hi[j] = (hi4 ? buf8[4 + j] : buf8[j]) * rs;
+@@ -1325,7 +1327,8 @@ repack_row_major_to_q4_tiles_kernel(weights::Dense w, int max_rows,
+ 
+ template <weights::DenseFormat Fmt>
+ __global__ void __launch_bounds__(128)
+-repack_s8tc_to_q4_tiles_kernel(const uint8_t* __restrict__ src_tiles, int max_rows, int cols,
++repack_s8tc_to_q4_tiles_kernel(const uint8_t* __restrict__ src_tiles,
++                               const int32_t* __restrict__ row_map, int max_rows, int cols,
+                                Q4BlockTile* __restrict__ dst_tiles) {
+     constexpr std::size_t k_tb = seppia::kernels::dense::detail::s8tc_tile_bytes_ct<Fmt>();
+     const int n_blks = cols >> 5;
+@@ -1337,28 +1340,56 @@ repack_s8tc_to_q4_tiles_kernel(const uint8_t* __restrict__ src_tiles, int max_ro
+     const int lane = static_cast<int>(threadIdx.x) & 31;
+     const int gid = lane >> 2;
+     const int gth = lane & 3;
+-    const uint8_t* tile_ptr =
+-        src_tiles + (static_cast<std::size_t>(tile_idx) * static_cast<std::size_t>(n_blks) +
+-                     static_cast<std::size_t>(blk)) *
+-                        k_tb;
+-
+-    uint32_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u;
+-    float dw0 = 0.0f, dm0 = 0.0f, dw1 = 0.0f, dm1 = 0.0f;
+-    seppia::kernels::dense::detail::unpack_s8tc_tile<Fmt, seppia::kernels::l2::Evict::none>(
+-        tile_ptr, lane, gid, 0ULL, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
+-
+     const int r0 = tile_idx * 16 + gid;
++    const int phys0 = (row_map != nullptr && r0 < max_rows)
++                          ? seppia::kernels::ld_ro_weight_i32(row_map + r0)
++                          : r0;
++    const int phys1 = (row_map != nullptr && r0 + 8 < max_rows)
++                          ? seppia::kernels::ld_ro_weight_i32(row_map + r0 + 8)
++                          : (r0 + 8);
+     float v0_lo[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+     float v0_hi[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+     float v1_lo[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+     float v1_hi[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+-    if (r0 < max_rows) {
+-        decode_s8tc_word4<Fmt>(a0, dw0, dm0, false, v0_lo);
+-        decode_s8tc_word4<Fmt>(a2, dw0, dm0, true, v0_hi);
+-    }
+-    if (r0 + 8 < max_rows) {
+-        decode_s8tc_word4<Fmt>(a1, dw1, dm1, false, v1_lo);
+-        decode_s8tc_word4<Fmt>(a3, dw1, dm1, true, v1_hi);
++    auto decode_phys = [&](int phys, float (&v_lo)[4], float (&v_hi)[4]) {
++        const int src_tile = phys >> 4;
++        const int r_in_tile = phys & 15;
++        const int sgid = r_in_tile & 7;
++        const bool is_hi = (r_in_tile >> 3) != 0;
++        const int t_lane = sgid * 4 + gth;
++        const uint8_t* tile_ptr =
++            src_tiles + (static_cast<std::size_t>(src_tile) * static_cast<std::size_t>(n_blks) +
++                         static_cast<std::size_t>(blk)) *
++                            k_tb;
++        uint32_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u;
++        float dw0 = 0.0f, dm0 = 0.0f, dw1 = 0.0f, dm1 = 0.0f;
++        seppia::kernels::dense::detail::unpack_s8tc_tile<Fmt, seppia::kernels::l2::Evict::none>(
++            tile_ptr, t_lane, sgid, 0ULL, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
++        decode_s8tc_word4<Fmt>(is_hi ? a1 : a0, is_hi ? dw1 : dw0, is_hi ? dm1 : dm0, false, v_lo);
++        decode_s8tc_word4<Fmt>(is_hi ? a3 : a2, is_hi ? dw1 : dw0, is_hi ? dm1 : dm0, true, v_hi);
++    };
++    if (row_map == nullptr ||
++        ((r0 + 8 < max_rows) && (phys1 == phys0 + 8) && ((phys0 & 15) == gid))) {
++        const int src_tile = phys0 >> 4;
++        const uint8_t* tile_ptr =
++            src_tiles + (static_cast<std::size_t>(src_tile) * static_cast<std::size_t>(n_blks) +
++                         static_cast<std::size_t>(blk)) *
++                            k_tb;
++        uint32_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u;
++        float dw0 = 0.0f, dm0 = 0.0f, dw1 = 0.0f, dm1 = 0.0f;
++        seppia::kernels::dense::detail::unpack_s8tc_tile<Fmt, seppia::kernels::l2::Evict::none>(
++            tile_ptr, lane, gid, 0ULL, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
++        if (r0 < max_rows) {
++            decode_s8tc_word4<Fmt>(a0, dw0, dm0, false, v0_lo);
++            decode_s8tc_word4<Fmt>(a2, dw0, dm0, true, v0_hi);
++        }
++        if (r0 + 8 < max_rows) {
++            decode_s8tc_word4<Fmt>(a1, dw1, dm1, false, v1_lo);
++            decode_s8tc_word4<Fmt>(a3, dw1, dm1, true, v1_hi);
++        }
++    } else {
++        if (r0 < max_rows) decode_phys(phys0, v0_lo, v0_hi);
++        if (r0 + 8 < max_rows) decode_phys(phys1, v1_lo, v1_hi);
+     }
+     uint32_t q0 = 0u, q1 = 0u;
+     float d0 = 0.0f, d1 = 0.0f;
+@@ -1942,7 +1973,7 @@ q4_topk_mma_ksplit_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, in
+                           int m, int top_k, const int32_t* __restrict__ q8_qs,
+                           const float* __restrict__ q8_d, float* __restrict__ stage_vals,
+                           int32_t* __restrict__ stage_ids, int q4_blocks, int total_chunks,
+-                          uint32_t zero_opaque) {
++                          int skip_at_tile, int skip_delta_tiles, uint32_t zero_opaque) {
+     constexpr int k_groups = 2;
+     constexpr int k_warps_per_grp = 4;
+     constexpr int k_threads = k_groups * k_warps_per_grp * 32;
+@@ -1999,9 +2030,12 @@ q4_topk_mma_ksplit_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, in
+         }
+ 
+         if (tile_valid) {
++            const int phys_tile = (skip_at_tile > 0 && tile_idx >= skip_at_tile)
++                                      ? (tile_idx + skip_delta_tiles)
++                                      : tile_idx;
+             const uint64_t wpol = seppia::kernels::l2::policy<seppia::kernels::l2::Evict::first>();
+             const uint8_t* row_base = reinterpret_cast<const uint8_t*>(q4_tiles) +
+-                                      static_cast<std::size_t>(tile_idx) *
++                                      static_cast<std::size_t>(phys_tile) *
+                                           static_cast<std::size_t>(nblocks) * k_q4_tile_bytes;
+             const auto* pairs = reinterpret_cast<const Q4BlockTile2K*>(row_base);
+ #pragma unroll 1
+@@ -4435,16 +4469,17 @@ bool supports_compact_q4_head_base(const weights::Dense& w) noexcept {
+ }
+ 
+ template <weights::DenseFormat Fmt>
+-void launch_repack_row_major_fmt(const weights::Dense& w, int max_rows, Q4BlockTile* dst,
+-                                 dim3 grid, Stream stream) {
+-    repack_row_major_to_q4_tiles_kernel<Fmt><<<grid, 128, 0, stream>>>(w, max_rows, dst);
++void launch_repack_row_major_fmt(const weights::Dense& w, const int32_t* prefix_row_map,
++                                 int max_rows, Q4BlockTile* dst, dim3 grid, Stream stream) {
++    repack_row_major_to_q4_tiles_kernel<Fmt><<<grid, 128, 0, stream>>>(
++        w, prefix_row_map, max_rows, dst);
+ }
+ 
+ template <weights::DenseFormat Fmt>
+-void launch_repack_s8tc_fmt(const weights::Dense& w, int max_rows, Q4BlockTile* dst, dim3 grid,
+-                            Stream stream) {
++void launch_repack_s8tc_fmt(const weights::Dense& w, const int32_t* prefix_row_map, int max_rows,
++                            Q4BlockTile* dst, dim3 grid, Stream stream) {
+     repack_s8tc_to_q4_tiles_kernel<Fmt><<<grid, 128, 0, stream>>>(
+-        static_cast<const uint8_t*>(w.data), max_rows, w.cols, dst);
++        static_cast<const uint8_t*>(w.data), prefix_row_map, max_rows, w.cols, dst);
+ }
+ 
+ template <weights::DenseFormat Fmt>
+@@ -4862,7 +4897,8 @@ void launch_q6k_topk_cpasync(dim3 grid, cudaStream_t stream, const uint8_t* w_by
+     }
+ }
+ 
+-void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream) {
++void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tiles, Stream stream,
++                          const int32_t* prefix_row_map) {
+     SEPPIA_CHECK(w.data != nullptr && dst_q4_tiles != nullptr && supports_compact_q4_head(w) &&
+                      max_rows > 0 && max_rows <= w.rows,
+                  "dflash2::repack_to_q4_tiles: invalid descriptor");
+@@ -4873,50 +4909,50 @@ void repack_to_q4_tiles(const weights::Dense& w, int max_rows, void* dst_q4_tile
+     using F = weights::DenseFormat;
+     if (w.layout == weights::DenseLayout::s8tc_16x32) {
+         switch (w.format) {
+-            case F::q4_0: launch_repack_s8tc_fmt<F::q4_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q5_0: launch_repack_s8tc_fmt<F::q5_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q8_0: launch_repack_s8tc_fmt<F::q8_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q3_k: launch_repack_s8tc_fmt<F::q3_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q4_k: launch_repack_s8tc_fmt<F::q4_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q5_k: launch_repack_s8tc_fmt<F::q5_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q6_k: launch_repack_s8tc_fmt<F::q6_k>(w, max_rows, dst, grid, stream); break;
+-            case F::iq4_nl: launch_repack_s8tc_fmt<F::iq4_nl>(w, max_rows, dst, grid, stream); break;
+-            case F::iq4_xs: launch_repack_s8tc_fmt<F::iq4_xs>(w, max_rows, dst, grid, stream); break;
+-            case F::iq3_xxs: launch_repack_s8tc_fmt<F::iq3_xxs>(w, max_rows, dst, grid, stream); break;
+-            case F::iq3_s: launch_repack_s8tc_fmt<F::iq3_s>(w, max_rows, dst, grid, stream); break;
++            case F::q4_0: launch_repack_s8tc_fmt<F::q4_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q5_0: launch_repack_s8tc_fmt<F::q5_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q8_0: launch_repack_s8tc_fmt<F::q8_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q3_k: launch_repack_s8tc_fmt<F::q3_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q4_k: launch_repack_s8tc_fmt<F::q4_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q5_k: launch_repack_s8tc_fmt<F::q5_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q6_k: launch_repack_s8tc_fmt<F::q6_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq4_nl: launch_repack_s8tc_fmt<F::iq4_nl>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq4_xs: launch_repack_s8tc_fmt<F::iq4_xs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq3_xxs: launch_repack_s8tc_fmt<F::iq3_xxs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq3_s: launch_repack_s8tc_fmt<F::iq3_s>(w, prefix_row_map, max_rows, dst, grid, stream); break;
+             default: SEPPIA_CHECK(false, "dflash2::repack_to_q4_tiles: unsupported s8tc format");
+         }
+     } else {
+         switch (w.format) {
+-            case F::bf16: launch_repack_row_major_fmt<F::bf16>(w, max_rows, dst, grid, stream); break;
+-            case F::fp8: launch_repack_row_major_fmt<F::fp8>(w, max_rows, dst, grid, stream); break;
+-            case F::int8: launch_repack_row_major_fmt<F::int8>(w, max_rows, dst, grid, stream); break;
+-            case F::int4: launch_repack_row_major_fmt<F::int4>(w, max_rows, dst, grid, stream); break;
+-            case F::mxfp8: launch_repack_row_major_fmt<F::mxfp8>(w, max_rows, dst, grid, stream); break;
+-            case F::mxfp8_block32: launch_repack_row_major_fmt<F::mxfp8_block32>(w, max_rows, dst, grid, stream); break;
+-            case F::fp8_block: launch_repack_row_major_fmt<F::fp8_block>(w, max_rows, dst, grid, stream); break;
+-            case F::nvfp4: launch_repack_row_major_fmt<F::nvfp4>(w, max_rows, dst, grid, stream); break;
+-            case F::q4_0: launch_repack_row_major_fmt<F::q4_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q4_1: launch_repack_row_major_fmt<F::q4_1>(w, max_rows, dst, grid, stream); break;
+-            case F::q5_0: launch_repack_row_major_fmt<F::q5_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q5_1: launch_repack_row_major_fmt<F::q5_1>(w, max_rows, dst, grid, stream); break;
+-            case F::q8_0: launch_repack_row_major_fmt<F::q8_0>(w, max_rows, dst, grid, stream); break;
+-            case F::q2_k: launch_repack_row_major_fmt<F::q2_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q3_k: launch_repack_row_major_fmt<F::q3_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q4_k: launch_repack_row_major_fmt<F::q4_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q5_k: launch_repack_row_major_fmt<F::q5_k>(w, max_rows, dst, grid, stream); break;
+-            case F::q6_k: launch_repack_row_major_fmt<F::q6_k>(w, max_rows, dst, grid, stream); break;
+-            case F::iq4_nl: launch_repack_row_major_fmt<F::iq4_nl>(w, max_rows, dst, grid, stream); break;
+-            case F::iq4_xs: launch_repack_row_major_fmt<F::iq4_xs>(w, max_rows, dst, grid, stream); break;
+-            case F::mxfp4: launch_repack_row_major_fmt<F::mxfp4>(w, max_rows, dst, grid, stream); break;
+-            case F::q2_0: launch_repack_row_major_fmt<F::q2_0>(w, max_rows, dst, grid, stream); break;
+-            case F::iq1_s: launch_repack_row_major_fmt<F::iq1_s>(w, max_rows, dst, grid, stream); break;
+-            case F::iq1_m: launch_repack_row_major_fmt<F::iq1_m>(w, max_rows, dst, grid, stream); break;
+-            case F::iq2_xxs: launch_repack_row_major_fmt<F::iq2_xxs>(w, max_rows, dst, grid, stream); break;
+-            case F::iq2_xs: launch_repack_row_major_fmt<F::iq2_xs>(w, max_rows, dst, grid, stream); break;
+-            case F::iq2_s: launch_repack_row_major_fmt<F::iq2_s>(w, max_rows, dst, grid, stream); break;
+-            case F::iq3_xxs: launch_repack_row_major_fmt<F::iq3_xxs>(w, max_rows, dst, grid, stream); break;
+-            case F::iq3_s: launch_repack_row_major_fmt<F::iq3_s>(w, max_rows, dst, grid, stream); break;
++            case F::bf16: launch_repack_row_major_fmt<F::bf16>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::fp8: launch_repack_row_major_fmt<F::fp8>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::int8: launch_repack_row_major_fmt<F::int8>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::int4: launch_repack_row_major_fmt<F::int4>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::mxfp8: launch_repack_row_major_fmt<F::mxfp8>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::mxfp8_block32: launch_repack_row_major_fmt<F::mxfp8_block32>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::fp8_block: launch_repack_row_major_fmt<F::fp8_block>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::nvfp4: launch_repack_row_major_fmt<F::nvfp4>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q4_0: launch_repack_row_major_fmt<F::q4_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q4_1: launch_repack_row_major_fmt<F::q4_1>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q5_0: launch_repack_row_major_fmt<F::q5_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q5_1: launch_repack_row_major_fmt<F::q5_1>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q8_0: launch_repack_row_major_fmt<F::q8_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q2_k: launch_repack_row_major_fmt<F::q2_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q3_k: launch_repack_row_major_fmt<F::q3_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q4_k: launch_repack_row_major_fmt<F::q4_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q5_k: launch_repack_row_major_fmt<F::q5_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q6_k: launch_repack_row_major_fmt<F::q6_k>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq4_nl: launch_repack_row_major_fmt<F::iq4_nl>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq4_xs: launch_repack_row_major_fmt<F::iq4_xs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::mxfp4: launch_repack_row_major_fmt<F::mxfp4>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::q2_0: launch_repack_row_major_fmt<F::q2_0>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq1_s: launch_repack_row_major_fmt<F::iq1_s>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq1_m: launch_repack_row_major_fmt<F::iq1_m>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq2_xxs: launch_repack_row_major_fmt<F::iq2_xxs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq2_xs: launch_repack_row_major_fmt<F::iq2_xs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq2_s: launch_repack_row_major_fmt<F::iq2_s>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq3_xxs: launch_repack_row_major_fmt<F::iq3_xxs>(w, prefix_row_map, max_rows, dst, grid, stream); break;
++            case F::iq3_s: launch_repack_row_major_fmt<F::iq3_s>(w, prefix_row_map, max_rows, dst, grid, stream); break;
+             default: SEPPIA_CHECK(false, "dflash2::repack_to_q4_tiles: unsupported row_major format");
+         }
+     }
+@@ -4953,12 +4989,14 @@ int pick_q4_wave_blocks(int prefix_vocab, int q4_blocks, int warps) noexcept {
+ template <int MB>
+ void launch_q4_topk_ksplit(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int m, int top_k,
+                            const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
+-                           int32_t* stage_ids, int q4_blocks, int total_chunks, Stream stream) {
++                           int32_t* stage_ids, int q4_blocks, int total_chunks, int skip_at_tile,
++                           int skip_delta_tiles, Stream stream) {
+     const int active_blocks = pick_q4_wave_blocks(prefix_vocab, q4_blocks, 2);
+     CUDA_CHECK(pdl_launch(q4_topk_mma_ksplit_kernel<MB>,
+                           dim3(static_cast<unsigned>(active_blocks)), dim3(256), 0, stream,
+                           pdl_device_enabled(), q4_tiles, k, prefix_vocab, m, top_k, q8_qs_ws,
+-                          q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
++                          q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, skip_at_tile,
++                          skip_delta_tiles, 0u));
+ }
+ 
+ template <int MM>
+@@ -4994,14 +5032,16 @@ void prewarm_topk_attributes() {
+ 
+ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles, int prefix_vocab,
+                      const weights::Dense& hot_w, int total_vocab, int top_k, int32_t* q8_qs_ws,
+-                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream) {
++                     float* q8_d_ws, float* stage_vals, int32_t* stage_ids, Stream stream,
++                     int skip_at_tile, int skip_delta_tiles) {
+     if (m <= 0) return;
+     SEPPIA_CHECK(x != nullptr && q4_tiles != nullptr && hot_w.data != nullptr &&
+                      q8_qs_ws != nullptr && q8_d_ws != nullptr && stage_vals != nullptr &&
+                      stage_ids != nullptr,
+                  "dflash2::q4_lm_head_topk: null pointer");
+     SEPPIA_CHECK(supports_q4_lm_head_topk(hot_w, m, top_k) && k == hot_w.cols &&
+-                     prefix_vocab > 0 && prefix_vocab <= total_vocab && total_vocab <= hot_w.rows,
++                     prefix_vocab > 0 && prefix_vocab <= total_vocab && total_vocab <= hot_w.rows &&
++                     skip_at_tile >= 0 && skip_delta_tiles >= 0,
+                  "dflash2::q4_lm_head_topk: invalid shape");
+     const int nblocks = k >> 5;
+     const bool pdl = pdl_device_enabled();
+@@ -5021,16 +5061,20 @@ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles,
+                               pdl, x_p, chunk, k, nblocks, qs_p, d_p, 0u));
+         if (chunk <= 8) {
+             launch_q4_topk_ksplit<1>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+-                                     q4_blocks, total_chunks, stream);
++                                     q4_blocks, total_chunks, skip_at_tile, skip_delta_tiles,
++                                     stream);
+         } else if (chunk <= 16) {
+             launch_q4_topk_ksplit<2>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+-                                     q4_blocks, total_chunks, stream);
++                                     q4_blocks, total_chunks, skip_at_tile, skip_delta_tiles,
++                                     stream);
+         } else if (chunk <= 24) {
+             launch_q4_topk_ksplit<3>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+-                                     q4_blocks, total_chunks, stream);
++                                     q4_blocks, total_chunks, skip_at_tile, skip_delta_tiles,
++                                     stream);
+         } else {
+             launch_q4_topk_ksplit<4>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+-                                     q4_blocks, total_chunks, stream);
++                                     q4_blocks, total_chunks, skip_at_tile, skip_delta_tiles,
++                                     stream);
+         }
+         launch_q4_hot_tail(x_p, chunk, prefix_vocab, hot_w, total_vocab, top_k, q4_blocks,
+                            hot_blocks, total_chunks, sv_p, si_p, stream);
 diff --git a/src/models/common/dflash2_slots.cpp b/src/models/common/dflash2_slots.cpp
 index 124c9b4..0a1ddd9 100644
 --- a/src/models/common/dflash2_slots.cpp
@@ -2578,6 +3344,20 @@ index 7f3c03f..92d91ee 100644
          test_loop_sequential_shared_prefix_solo_and_paged_spec();
          test_loop_dormant_constraint_and_idle_slot0_extend();
          test_loop_3tier_warm_bg_park_force_park_and_restart();
+diff --git a/tests/cpu/models_dflash2.cpp b/tests/cpu/models_dflash2.cpp
+index 095adfb..6bc3050 100644
+--- a/tests/cpu/models_dflash2.cpp
++++ b/tests/cpu/models_dflash2.cpp
+@@ -272,7 +272,8 @@ void test_dflash2_discovery_and_suffix_policy() {
+ 
+ void test_shortlist_tier_plan_and_compact_q4_policy() {
+     static_assert(k_shortlist_tier0 == 98304);
+-    static_assert(k_max_shortlist_tiers == 4);
++    static_assert(k_max_prefix_shortlist_tiers == 4);
++    static_assert(k_max_shortlist_tiers == 7);
+ 
+     const ShortlistTierPlan p_qwen = plan_shortlist_tiers(248320, 16);
+     SEPPIA_TEST_EQ(p_qwen.count, 4);
 diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
 index 12eb7e2..ae26040 100644
 --- a/tests/cpu/models_kv_pool.cpp

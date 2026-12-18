@@ -14,3 +14,4 @@ Patch Notes:
   - Capture solo steps with stable Direct PLE staging, retain upstream sealed-KV width limits
   - Restore low-bandwidth Bellman cost settings and tree controls on the upstream unified step runtime
   - Restore SealKV prefix checkpoints with immutable radix pages and private tail pages
+  - Port qwen4_seg 6-tier segmented DFlash2 Q4 shortlist and skip scan onto v0.8.0
