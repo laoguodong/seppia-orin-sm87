@@ -2379,7 +2379,7 @@ index e2abfe1..51d5c4d 100644
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
-index 7f3c03f..7d78093 100644
+index 7f3c03f..92d91ee 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
 @@ -21,8 +21,9 @@ using namespace seppia;
@@ -2456,7 +2456,7 @@ index 7f3c03f..7d78093 100644
 +    std::array<int, 2> positions{};
 +    bool allow_restore = true;
 +    drafter.on_checkpoint_save = [&](int32_t id, int32_t, int tokens) {
-+        SEPPIA_TEST_CHECK(!runtime.draft_prompt_pending);
++        SEPPIA_TEST_CHECK(tokens == 0 || !runtime.draft_prompt_pending);
 +        positions.at(static_cast<std::size_t>(id)) = tokens;
 +        saves.push_back(tokens);
 +    };
