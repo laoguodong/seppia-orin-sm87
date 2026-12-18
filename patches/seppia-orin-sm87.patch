@@ -145,7 +145,7 @@ index 65db587..388bf4b 100644
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index f6baff2..67b19ea 100644
+index 5358b0e..24e4ed1 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -60,14 +60,14 @@ enum class CancelReason : uint8_t {
@@ -208,21 +208,6 @@ index f6baff2..67b19ea 100644
  
  constexpr std::string_view name_of(LoraMode m) noexcept {
      return lookup_name(k_lora_mode_names, m);
-@@ -309,12 +309,12 @@ enum class PleIoPreference : uint8_t {
- };
- 
- inline constexpr auto k_ple_io_names =
--    std::to_array<std::pair<std::string_view, PleIoPreference>>({
-+    std::array<std::pair<std::string_view, PleIoPreference>, 4>{{
-         {"auto", PleIoPreference::auto_pick},
-         {"direct", PleIoPreference::direct},
-         {"mmap", PleIoPreference::mmap},
-         {"ram", PleIoPreference::ram},
--    });
-+    }};
- 
- constexpr std::string_view name_of(PleIoPreference p) noexcept {
-     return lookup_name(k_ple_io_names, p);
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
 index 21f9487..eed31a7 100644
 --- a/include/seppia/gpu.h
@@ -1151,7 +1136,7 @@ index 3c20ffa..a7c523a 100644
                    "KvPool::verify_invariants: alive_radix_nodes_ mismatch");
      require_logic(counted_ckpts + static_cast<int>(free_checkpoint_slots_.size()) ==
 diff --git a/src/engine/live.cpp b/src/engine/live.cpp
-index ea1b12a..56a66db 100644
+index 535c241..e572a89 100644
 --- a/src/engine/live.cpp
 +++ b/src/engine/live.cpp
 @@ -1,5 +1,6 @@
@@ -1161,7 +1146,7 @@ index ea1b12a..56a66db 100644
  #include "core/cuda_check.h"
  #include "core/heap.h"
  #include "core/log.h"
-@@ -311,6 +312,7 @@ class LiveEngine final : public Engine {
+@@ -298,6 +299,7 @@ class LiveEngine final : public Engine {
              .host_ram_available_bytes = os::ram_available_bytes(),
              .kv_grow = cfg.kv_grow,
              .use_multi_slot_spec = resolved.options.use_multi_slot_spec,
@@ -1169,7 +1154,7 @@ index ea1b12a..56a66db 100644
          };
          const std::size_t finalize_reserve = runtime_->finalize_reserve_bytes();
          const plan::PoolPlanResult plan_res =
-@@ -419,6 +421,36 @@ class LiveEngine final : public Engine {
+@@ -408,6 +410,36 @@ class LiveEngine final : public Engine {
              }
              return {f, t};
          };
@@ -1206,7 +1191,7 @@ index ea1b12a..56a66db 100644
          aux_park_stream_ = cuda::OwnedStream::create(true);
          park_handoff_ev_ = cuda::Event::create(cudaEventDisableTiming);
  
-@@ -672,6 +704,7 @@ class LiveEngine final : public Engine {
+@@ -661,6 +693,7 @@ class LiveEngine final : public Engine {
                                 "drafter does not support VMM RAM parking");
              return false;
          }
@@ -1214,7 +1199,7 @@ index ea1b12a..56a66db 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = true;
-@@ -686,11 +719,20 @@ class LiveEngine final : public Engine {
+@@ -675,11 +708,20 @@ class LiveEngine final : public Engine {
              if (!parked_) return true;
          }
          CUDA_CHECK(cudaSetDevice(device_index_));
@@ -1235,7 +1220,7 @@ index ea1b12a..56a66db 100644
          {
              std::lock_guard lock(stats_mu_);
              parked_ = false;
-@@ -906,6 +948,8 @@ class LiveEngine final : public Engine {
+@@ -895,6 +937,8 @@ class LiveEngine final : public Engine {
      std::unique_ptr<tier::Store> store_;
      cuda::OwnedStream aux_park_stream_;
      cuda::Event park_handoff_ev_;
@@ -1245,7 +1230,7 @@ index ea1b12a..56a66db 100644
      cuda::PinnedHost park_pinned_stage_;
      bool park_pinned_stage_failed_ = false;
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index 8a0bc2e..dc7d973 100644
+index 7ed2cb2..3f85f3d 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -23,7 +23,7 @@ int image_tokens_for(const PromptImage& img, int tile_px) noexcept {
@@ -1329,14 +1314,14 @@ index 8a0bc2e..dc7d973 100644
  
      const int page_tokens = kv_pool_.config().page_tokens;
      KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
--    const bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
+-    bool radix_tier_hit = match.page_ids.empty() && match.tier_store_id != 0;
 +    const bool radix_tier_hit = !match.is_l1_hit() && match.tier_store_id != 0;
-     ReuseMode reuse = (!radix_tier_hit && match.reused_tokens > 0)
+ 
+     const uint64_t eff_tenant = tier::effective_tenant_ns(cfg_.cache_isolation, req->tenant_ns);
+     std::optional<tier::PrefixMatch> tier_hit;
+@@ -471,9 +507,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
                            ? (match.checkpoint_slot >= 0 ? ReuseMode::checkpoint : ReuseMode::extend)
                            : ReuseMode::none;
-@@ -459,9 +495,11 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
- 
-     const int l1_reused = radix_tier_hit ? 0 : match.reused_tokens;
      const int target_reused = tier_hit ? tier_hit->matched_tokens : l1_reused;
 -    const int unmatched = static_cast<int>(full_tokens.size()) - target_reused;
 +    const int private_prefix_pages = match.private_prefix_pages(page_tokens);
@@ -1348,7 +1333,7 @@ index 8a0bc2e..dc7d973 100644
  
      KvPoolStats ks = kv_pool_.stats();
      if (!plan::can_admit(ks, page_tokens, unmatched)) {
-@@ -492,32 +530,46 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -504,44 +542,58 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      int start_pos = l1_reused;
      tier::Location reuse_location = tier::Location::host_ram;
@@ -1360,13 +1345,16 @@ index 8a0bc2e..dc7d973 100644
 -            start_pos = tier_hit->matched_tokens;
 -            reuse = ReuseMode::parked;
 -            reuse_location = tier_hit->resident;
--        } else {
--            kv_pool_.detach_tier_entry(tier_hit->id);
--            kv_pool_.trim_tail_pages(slot_id, 0);
--            std::vector<int32_t> fresh;
--            (void)kv_pool_.reserve_slot_pages(slot_id, 1, fresh);
--            start_pos = 0;
--            reuse = ReuseMode::none;
+-            if (tier_hit->resident == tier::Location::disk &&
+-                store_->kind() == tier::Kind::host_and_disk) {
+-                const std::span<const int32_t> restored_prefix(
+-                    full_tokens.data(), static_cast<std::size_t>(start_pos));
+-                if (const auto promoted = store_->find_prefix(
+-                        restored_prefix, start_pos, eff_tenant, req->image_digests);
+-                    promoted.has_value() && promoted->matched_tokens == start_pos &&
+-                    promoted->resident == tier::Location::host_ram) {
+-                    (void)kv_pool_.attach_tier_entry(restored_prefix, req->image_digests,
+-                                                     req->tenant_ns, promoted->id);
 +    bool draft_prefix_restored = false;
 +    try {
 +        if (tier_hit) {
@@ -1377,6 +1365,18 @@ index 8a0bc2e..dc7d973 100644
 +                start_pos = tier_hit->matched_tokens;
 +                reuse = ReuseMode::parked;
 +                reuse_location = tier_hit->resident;
++                if (tier_hit->resident == tier::Location::disk &&
++                    store_->kind() == tier::Kind::host_and_disk) {
++                    const std::span<const int32_t> restored_prefix(
++                        full_tokens.data(), static_cast<std::size_t>(start_pos));
++                    if (const auto promoted = store_->find_prefix(
++                            restored_prefix, start_pos, eff_tenant, req->image_digests);
++                        promoted.has_value() && promoted->matched_tokens == start_pos &&
++                        promoted->resident == tier::Location::host_ram) {
++                        (void)kv_pool_.attach_tier_entry(restored_prefix, req->image_digests,
++                                                         req->tenant_ns, promoted->id);
++                    }
+                 }
 +            } else {
 +                kv_pool_.detach_tier_entry(tier_hit->id);
 +                kv_pool_.trim_tail_pages(slot_id, 0);
@@ -1385,7 +1385,14 @@ index 8a0bc2e..dc7d973 100644
 +                start_pos = 0;
 +                reuse = ReuseMode::none;
 +                runtime_.reset_slot(slot_id);
-+            }
+             }
+-        } else {
+-            kv_pool_.detach_tier_entry(tier_hit->id);
+-            kv_pool_.trim_tail_pages(slot_id, 0);
+-            std::vector<int32_t> fresh;
+-            (void)kv_pool_.reserve_slot_pages(slot_id, 1, fresh);
+-            start_pos = 0;
+-            reuse = ReuseMode::none;
 +        } else if (match.checkpoint_slot >= 0) {
 +            restore_checkpoint(slot_id, match);
 +        } else if (start_pos == 0) {
@@ -1418,7 +1425,7 @@ index 8a0bc2e..dc7d973 100644
  
      const std::vector<int32_t> pen_hist =
          plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
-@@ -531,6 +583,8 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -555,6 +607,8 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      ar->prefill_pos = start_pos;
      ar->seq_tokens = start_pos;
      ar->kv_synced_tokens = start_pos;
@@ -1427,7 +1434,7 @@ index 8a0bc2e..dc7d973 100644
      ar->is_prefilling = true;
  
      if (!req->billing_frozen) {
-@@ -541,10 +595,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -565,10 +619,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      }
  
      if (drafter_ != nullptr && start_pos > 0) {
@@ -1438,7 +1445,7 @@ index 8a0bc2e..dc7d973 100644
          ar->suffix_synced_pos = start_pos;
      }
  
-@@ -599,7 +649,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+@@ -623,7 +673,7 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      }
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
@@ -1447,7 +1454,7 @@ index 8a0bc2e..dc7d973 100644
          const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
          const bool worth_implicit_split =
              (aligned_end >= min_ckpt_tokens) &&
-@@ -661,7 +711,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -685,7 +735,7 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          active_req.req->on_prefill_progress(done_prefill, total_to_prefill);
      }
  
@@ -1456,7 +1463,7 @@ index 8a0bc2e..dc7d973 100644
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
          const auto ck = kv_pool_.attach_checkpoint(
-@@ -681,8 +731,33 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -705,8 +755,33 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              if (!superseded_by_new) park_evicted_checkpoint(*ck.evicted);
          }
          if (ck.checkpoint_slot >= 0) {
@@ -1492,7 +1499,7 @@ index 8a0bc2e..dc7d973 100644
              active_req.highest_saved_split =
                  std::max(active_req.highest_saved_split, split.split_to_save);
          }
-@@ -1097,6 +1172,7 @@ void Loop::finish_active(std::size_t idx, FinishReason reason, bool allow_seal)
+@@ -1121,6 +1196,7 @@ void Loop::finish_active(std::size_t idx, FinishReason reason, bool allow_seal)
          idle_slot0_.image_digests = ar->req->image_digests;
          idle_slot0_.drafter_synced =
              (drafter_ != nullptr && ar->neural_synced_pos == ar->seq_tokens);
@@ -2296,7 +2303,7 @@ index 328848e..3261f98 100644
      float tree_temp_ = 0.0f;
      float tree_depth_decay_ = 0.95f;
 diff --git a/src/models/common/dflash2_kernels.cu b/src/models/common/dflash2_kernels.cu
-index 6477626..aff16fb 100644
+index 849f368..dc903f4 100644
 --- a/src/models/common/dflash2_kernels.cu
 +++ b/src/models/common/dflash2_kernels.cu
 @@ -1279,8 +1279,8 @@ __device__ __forceinline__ void decode_s8tc_word4(uint32_t word, float dw, float
@@ -2751,7 +2758,7 @@ index 7b0fecd..2100f26 100644
          if (replay.status == model::GraphReplay::fallback) emit_body();
          model::record_graph_result(metric, replay);
 diff --git a/src/models/qwen4/kernels/ops.cu b/src/models/qwen4/kernels/ops.cu
-index 652d489..dfe1617 100644
+index 0cbd048..4a05b4d 100644
 --- a/src/models/qwen4/kernels/ops.cu
 +++ b/src/models/qwen4/kernels/ops.cu
 @@ -1,3 +1,4 @@
@@ -2759,7 +2766,7 @@ index 652d489..dfe1617 100644
  #include "models/qwen4/kernels.h"
  
  #include "core/cuda_check.h"
-@@ -1953,44 +1954,9 @@ __device__ __forceinline__ uint64_t ple_hash_row_id(const PleDeviceParams& p,
+@@ -1958,44 +1959,9 @@ __device__ __forceinline__ uint64_t ple_hash_row_id(const PleDeviceParams& p,
                                                      const int32_t* __restrict__ prev_tokens,
                                                      const int8_t* __restrict__ tree_parent,
                                                      int tok_idx, int head) {
@@ -2808,7 +2815,7 @@ index 652d489..dfe1617 100644
  
  constexpr int k_ple_uva_warps = 4;
 diff --git a/src/models/qwen4/kernels/slots.cu b/src/models/qwen4/kernels/slots.cu
-index 7dd4d75..15590fa 100644
+index 048cbdb..42d6808 100644
 --- a/src/models/qwen4/kernels/slots.cu
 +++ b/src/models/qwen4/kernels/slots.cu
 @@ -1,3 +1,4 @@
@@ -2816,7 +2823,7 @@ index 7dd4d75..15590fa 100644
  #include "models/qwen4/kernels.h"
  
  #include "core/check.h"
-@@ -276,45 +277,10 @@ __device__ __forceinline__ uint64_t ple_hash_slot_row(const PleDeviceParams& p,
+@@ -283,45 +284,10 @@ __device__ __forceinline__ uint64_t ple_hash_slot_row(const PleDeviceParams& p,
                                                        const int32_t* __restrict__ prev_tokens,
                                                        const int8_t* __restrict__ tree_parent,
                                                        int row0, int dt, int head) {
@@ -3027,7 +3034,7 @@ index 0000000..7a8784d
 +
 +}  // namespace seppia::models::qwen4
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index c345ee4..343e360 100644
+index 75f5f47..e15f4a1 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -107,7 +107,7 @@ const float* Qwen4Runtime::run_step(int m) {
@@ -3145,10 +3152,10 @@ index e2abfe1..51d5c4d 100644
      const std::size_t page_bytes = os::page_size_bytes();
      const std::size_t initial_budget_bytes = detail::resolve_auto_host_budget(
 diff --git a/tests/cpu/engine_loop.cpp b/tests/cpu/engine_loop.cpp
-index 7f3c03f..92d91ee 100644
+index 0bd9c86..dce1226 100644
 --- a/tests/cpu/engine_loop.cpp
 +++ b/tests/cpu/engine_loop.cpp
-@@ -21,8 +21,9 @@ using namespace seppia;
+@@ -23,8 +23,9 @@ using namespace seppia;
  
  class FakeBatchRuntime final : public models::ModelRuntime {
    public:
@@ -3160,7 +3167,7 @@ index 7f3c03f..92d91ee 100644
          cfg_ = ModelConfig::inkling2_mini();
          cfg_.vocab_size = 1024;
      }
-@@ -37,7 +38,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+@@ -39,7 +40,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
      std::string_view family_name() const noexcept override { return "fake_batch"; }
      int vocab_size() const noexcept override { return cfg_.vocab_size; }
      int max_ctx_tokens() const noexcept override { return max_ctx_; }
@@ -3169,7 +3176,7 @@ index 7f3c03f..92d91ee 100644
      bool has_vision() const noexcept override { return has_vision_override; }
      image::GridSpec vision_grid() const noexcept override {
          return has_vision_override ? image::GridSpec{.tile_px = 32} : image::GridSpec{};
-@@ -350,6 +351,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
+@@ -352,6 +353,7 @@ class FakeBatchRuntime final : public models::ModelRuntime {
      weights::Policy policy_{};
      models::BatchSpec spec_{};
      int max_ctx_ = 4096;
@@ -3177,7 +3184,7 @@ index 7f3c03f..92d91ee 100644
      draft::Drafter* drafter_ = nullptr;
      std::array<int, 2> widths_{1, 4};
      std::vector<SlotState> slot_state_;
-@@ -373,6 +375,12 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
+@@ -375,6 +377,12 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
          last_suffix_slots = suffix_slots;
          tags_.assign(static_cast<std::size_t>(std::max(1, neural_slots)), 0);
      }
@@ -3190,7 +3197,7 @@ index 7f3c03f..92d91ee 100644
      void reset_slot(int32_t slot_id, Stream) override {
          if (slot_id >= 0 && static_cast<std::size_t>(slot_id) < tags_.size()) {
              tags_[static_cast<std::size_t>(slot_id)] = 0;
-@@ -422,6 +430,8 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
+@@ -424,6 +432,8 @@ class FakeMultiSlotDrafter final : public draft::Drafter {
      bool adopt_checkpoint(std::span<const int32_t>, Stream) override { return true; }
  
      draft::SlotCaps caps_override{32, 64, 3};
@@ -3199,7 +3206,7 @@ index 7f3c03f..92d91ee 100644
      std::function<void(draft::Source)> on_propose;
      int init_slots_calls = 0;
      int last_neural_slots = 0;
-@@ -683,6 +693,135 @@ void test_loop_checkpoint_warm_and_clear_caches() {
+@@ -685,6 +695,135 @@ void test_loop_checkpoint_warm_and_clear_caches() {
      SEPPIA_TEST_EQ(reused, 0);
  }
  
@@ -3335,7 +3342,7 @@ index 7f3c03f..92d91ee 100644
  models::BatchSpec make_qwen4_capability_spec() noexcept {
      constexpr std::size_t k_kib = std::size_t{1} << 10;
      constexpr std::size_t k_mib = std::size_t{1} << 20;
-@@ -2654,6 +2793,8 @@ int main() {
+@@ -3132,6 +3271,8 @@ int main() {
          test_loop_concurrent_c8_and_spec_verify();
          test_loop_slot_error_isolation_and_preemption();
          test_loop_checkpoint_warm_and_clear_caches();
@@ -3359,7 +3366,7 @@ index 095adfb..6bc3050 100644
      const ShortlistTierPlan p_qwen = plan_shortlist_tiers(248320, 16);
      SEPPIA_TEST_EQ(p_qwen.count, 4);
 diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
-index 12eb7e2..ae26040 100644
+index 0e12c85..43f2ae1 100644
 --- a/tests/cpu/models_kv_pool.cpp
 +++ b/tests/cpu/models_kv_pool.cpp
 @@ -398,6 +398,84 @@ void test_leave_one_token_and_checkpointed_branch_mode() {
@@ -3447,7 +3454,7 @@ index 12eb7e2..ae26040 100644
  void test_32k_radix_lookup_latency() {
      KvPoolConfig cfg{};
      cfg.page_tokens = 16;
-@@ -806,6 +884,7 @@ int main() {
+@@ -939,6 +1017,7 @@ int main() {
          test_two_image_identical_placeholder_isolation();
          test_tenant_isolation_modes();
          test_leave_one_token_and_checkpointed_branch_mode();

@@ -1,7 +1,7 @@
 Upstream Repo:    https://github.com/sfumato-ai/seppia
-Upstream Version: v0.8.0 (main through PR #327)
-Upstream Commit:  eeb73bc5a544d502c0d9baa74c0c519aa0f18e50
-commit=eeb73bc5a544d502c0d9baa74c0c519aa0f18e50
+Upstream Version: main at 9f4a26fc755d79e4c37a69623c03e38e7902e88a
+Upstream Commit:  9f4a26fc755d79e4c37a69623c03e38e7902e88a
+commit=9f4a26fc755d79e4c37a69623c03e38e7902e88a
 Upstream License: Business Source License 1.1 (BUSL-1.1)
 
 Target Hardware:  NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
@@ -14,4 +14,4 @@ Patch Notes:
   - Capture solo steps with stable Direct PLE staging, retain upstream sealed-KV width limits
   - Restore low-bandwidth Bellman cost settings and tree controls on the upstream unified step runtime
   - Restore SealKV prefix checkpoints with immutable radix pages and private tail pages
-  - Port qwen4_seg 6-tier segmented DFlash2 Q4 shortlist and skip scan onto v0.8.0
+  - Port qwen4_seg 6-tier segmented DFlash2 Q4 shortlist and skip scan onto current upstream main
