@@ -23,6 +23,10 @@ on:
 permissions:
   contents: read
 
+env:
+  CANDIDATE_REPOSITORY: https://github.com/laoguodong/seppia.git
+  CANDIDATE_SHA: 19f5a4dd984071520b8265d0d101fe2b945ede2f
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -33,12 +37,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Apply pinned patch and test host PLE hashes
+      - name: Verify fixed candidate source
         run: |
-          bash scripts/prepare-seppia.sh seppia-src
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
-            -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
-          "$RUNNER_TEMP/ple_hash_test"
+          git init -q seppia-src
+          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
+          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
+          test "$actual" = "$CANDIDATE_SHA"
+          git -C seppia-src checkout --quiet --detach "$actual"
+          printf 'candidate_sha=%s\n' "$actual" > "$RUNNER_TEMP/candidate-source.txt"
 
   build-orin-sm87:
     needs: preflight
@@ -51,8 +57,18 @@ jobs:
       - name: Checkout seppia-orin-sm87
         uses: actions/checkout@v4
 
-      - name: Prepare pinned upstream source
-        run: bash scripts/prepare-seppia.sh seppia-src
+      - name: Prepare fixed candidate source
+        run: |
+          git init -q seppia-src
+          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
+          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
+          test "$actual" = "$CANDIDATE_SHA"
+          git -C seppia-src checkout --quiet --detach "$actual"
+          grep -q 'test_q4_lm_head_topk_gap_remap(ctx)' seppia-src/tests/l0/dflash2_kernels.cpp
+          grep -q 'save_slot_checkpoint(0, 1' seppia-src/tests/l0/dflash2_kernels.cpp
+          grep -q 'seppia_add_test(l0 dflash2_kernels' seppia-src/CMakeLists.txt
+          mkdir -p out
+          printf 'candidate_sha=%s\n' "$actual" > out/source.txt
 
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
         run: |
@@ -72,19 +88,28 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends g++-12 gcc-12 cmake
               cmake --preset orin \
+                -DSEPPIA_BUILD_TESTS=ON \
                 -DCMAKE_C_COMPILER=gcc-12 \
                 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia -j2
+              cmake --build --preset orin --target seppia test_dflash2_kernels -j2
               strip --strip-unneeded build/orin/seppia
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia
+              cp build/orin/test_dflash2_kernels /work/out/test_dflash2_kernels
             '
 
       - name: Package and verify archive
-        run: bash scripts/package-orin.sh pack out/seppia dist
+        run: |
+          bash scripts/package-orin.sh pack out/seppia dist
+          cp out/test_dflash2_kernels dist/test_dflash2_kernels
+          cp out/source.txt dist/candidate-source.txt
+          sha256sum dist/test_dflash2_kernels > dist/test_dflash2_kernels.sha256
+          printf 'test_dflash2_kernels_sha256=%s\n' "$(cut -d ' ' -f 1 dist/test_dflash2_kernels.sha256)" >> dist/candidate-source.txt
+          sha256sum --check dist/SHA256SUMS.txt
+          sha256sum --check dist/test_dflash2_kernels.sha256
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -94,6 +119,9 @@ jobs:
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
             dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
+            dist/candidate-source.txt
+            dist/test_dflash2_kernels
+            dist/test_dflash2_kernels.sha256
 
   publish-release:
     needs: build-orin-sm87
