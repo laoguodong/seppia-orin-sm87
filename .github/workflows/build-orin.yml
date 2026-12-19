@@ -107,8 +107,11 @@ jobs:
           bash scripts/package-orin.sh verify dist
           cp out/test_dflash2_kernels dist/test_dflash2_kernels
           printf 'candidate_sha=%s\n' "$CANDIDATE_SHA" > dist/candidate-source.txt
-          sha256sum dist/test_dflash2_kernels > dist/test_dflash2_kernels.sha256
-          (cd dist && sha256sum --check test_dflash2_kernels.sha256)
+          (
+            cd dist
+            sha256sum test_dflash2_kernels > test_dflash2_kernels.sha256
+            sha256sum --check test_dflash2_kernels.sha256
+          )
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
