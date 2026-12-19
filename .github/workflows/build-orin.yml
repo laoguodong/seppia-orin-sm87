@@ -33,12 +33,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Apply pinned patch and test host PLE hashes
+      - name: Apply pinned patch and test checkpoint regressions
         run: |
           bash scripts/prepare-seppia.sh seppia-src
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
-            -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
-          "$RUNNER_TEMP/ple_hash_test"
+          cmake --preset cpu-tests -G Ninja -S seppia-src
+          cmake --build seppia-src/build-cpu --target test_models_dflash2 test_models_kv_pool test_engine_loop --parallel 4
+          ctest --test-dir seppia-src/build-cpu -R '^(models_dflash2|models_kv_pool|engine_loop)$' --output-on-failure --no-tests=error
 
   build-orin-sm87:
     needs: preflight
