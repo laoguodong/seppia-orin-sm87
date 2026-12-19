@@ -19,13 +19,17 @@ on:
         description: "Optional successful CI run ID whose artifact to release without rebuilding"
         required: false
         default: ""
+      candidate_sha:
+        description: "Optional Seppia source commit to validate instead of the fixed candidate"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 env:
   CANDIDATE_REPOSITORY: https://github.com/laoguodong/seppia.git
-  CANDIDATE_SHA: 19f5a4dd984071520b8265d0d101fe2b945ede2f
+  CANDIDATE_SHA: ${{ inputs.candidate_sha || vars.ORIN_VALIDATION_CANDIDATE_SHA || '19f5a4dd984071520b8265d0d101fe2b945ede2f' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -124,6 +128,13 @@ jobs:
             dist/candidate-source.txt
             dist/test_dflash2_kernels
             dist/test_dflash2_kernels.sha256
+
+      - name: Upload diagnostic source
+        if: env.CANDIDATE_SHA != '19f5a4dd984071520b8265d0d101fe2b945ede2f'
+        uses: actions/upload-artifact@v4
+        with:
+          name: seppia-orin-l0-diagnostic-source
+          path: seppia-src/tests/l0/dflash2_kernels.cpp
 
   publish-release:
     needs: build-orin-sm87
