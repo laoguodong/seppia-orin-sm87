@@ -106,10 +106,11 @@ jobs:
           bash scripts/package-orin.sh pack out/seppia dist
           cp out/test_dflash2_kernels dist/test_dflash2_kernels
           cp out/source.txt dist/candidate-source.txt
-          sha256sum dist/test_dflash2_kernels > dist/test_dflash2_kernels.sha256
-          printf 'test_dflash2_kernels_sha256=%s\n' "$(cut -d ' ' -f 1 dist/test_dflash2_kernels.sha256)" >> dist/candidate-source.txt
-          sha256sum --check dist/SHA256SUMS.txt
-          sha256sum --check dist/test_dflash2_kernels.sha256
+          cd dist
+          sha256sum test_dflash2_kernels > test_dflash2_kernels.sha256
+          printf 'test_dflash2_kernels_sha256=%s\n' "$(cut -d ' ' -f 1 test_dflash2_kernels.sha256)" >> candidate-source.txt
+          sha256sum --check SHA256SUMS.txt
+          sha256sum --check test_dflash2_kernels.sha256
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
