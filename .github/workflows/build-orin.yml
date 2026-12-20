@@ -19,12 +19,20 @@ on:
         description: "Optional successful CI run ID whose artifact to release without rebuilding"
         required: false
         default: ""
+      candidate_sha:
+        description: "Optional Seppia source commit to validate instead of the fixed candidate"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+env:
+  CANDIDATE_REPOSITORY: https://github.com/laoguodong/seppia.git
+  CANDIDATE_SHA: ${{ inputs.candidate_sha || vars.ORIN_VALIDATION_CANDIDATE_SHA || '19f5a4dd984071520b8265d0d101fe2b945ede2f' }}
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event_pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -33,12 +41,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Apply pinned patch and test host PLE hashes
+      - name: Verify fixed candidate source
         run: |
-          bash scripts/prepare-seppia.sh seppia-src
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
-            -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
-          "$RUNNER_TEMP/ple_hash_test"
+          git init -q seppia-src
+          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
+          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
+          test "$actual" = "$CANDIDATE_SHA"
+          git -C seppia-src checkout --quiet --detach "$actual"
+          printf 'candidate_sha=%s\n' "$actual" > "$RUNNER_TEMP/candidate-source.txt"
 
   build-orin-sm87:
     needs: preflight
@@ -51,13 +61,42 @@ jobs:
       - name: Checkout seppia-orin-sm87
         uses: actions/checkout@v4
 
-      - name: Prepare pinned upstream source
-        run: bash scripts/prepare-seppia.sh seppia-src
+      - name: Restore ccache
+        id: ccache_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-orin-sm87-v1-${{ env.CANDIDATE_SHA }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-orin-sm87-v1-${{ env.CANDIDATE_SHA }}-
+            ccache-orin-sm87-v1-
+
+      - name: Prepare fixed candidate source
+        run: |
+          git init -q seppia-src
+          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
+          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
+          test "$actual" = "$CANDIDATE_SHA"
+          git -C seppia-src checkout --quiet --detach "$actual"
+          grep -q 'test_q4_lm_head_topk_gap_remap(ctx)' seppia-src/tests/l0/dflash2_kernels.cpp
+          grep -q 'save_slot_checkpoint(0, 1' seppia-src/tests/l0/dflash2_kernels.cpp
+          grep -q 'seppia_add_test(l0 dflash2_kernels' seppia-src/CMakeLists.txt
+          mkdir -p out .ccache
+          printf 'candidate_sha=%s\n' "$actual" > out/source.txt
 
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/out"
+          mkdir -p "$GITHUB_WORKSPACE/out" "$GITHUB_WORKSPACE/.ccache"
+          NCPU=$(nproc)
+          MEM_MB=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+          if [ "$MEM_MB" -lt 24000 ] && [ "$NCPU" -gt 4 ]; then
+            JOBS=4
+          else
+            JOBS=$NCPU
+          fi
+          echo "Using build parallelism: -j${JOBS} (cpus=${NCPU}, mem_mb=${MEM_MB})"
           docker run --rm \
+            -e JOBS="${JOBS}" \
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work/seppia-src \
             nvidia/cuda:12.2.2-devel-ubuntu20.04 \
@@ -65,26 +104,122 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive TZ=UTC
               rm -f /etc/apt/sources.list.d/cuda*.list
               apt-get update
-              apt-get install -y --no-install-recommends ca-certificates curl git gnupg software-properties-common ninja-build binutils file
+              apt-get install -y --no-install-recommends ca-certificates curl git gnupg software-properties-common ninja-build binutils file xz-utils
               curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
               echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ focal main" > /etc/apt/sources.list.d/kitware.list
               add-apt-repository -y ppa:ubuntu-toolchain-r/test
               apt-get update
               apt-get install -y --no-install-recommends g++-12 gcc-12 cmake
+
+              CCACHE_ARGS=()
+              if curl -fsSL -o /tmp/ccache.tar.xz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-aarch64-musl-static.tar.xz && \
+                 tar -xJf /tmp/ccache.tar.xz -C /tmp && \
+                 install -m 0755 /tmp/ccache-4.14.4-linux-aarch64-musl-static/ccache /usr/local/bin/ccache && \
+                 ccache --version; then
+                export CCACHE_DIR=/work/.ccache
+                export CCACHE_BASEDIR=/work/seppia-src
+                export CCACHE_NOHASHDIR=true
+                export CCACHE_MAXSIZE=5G
+                export CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime
+                ccache -z || true
+                CCACHE_ARGS=(
+                  -DCMAKE_C_COMPILER_LAUNCHER=ccache
+                  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+                  -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+                )
+              else
+                echo "WARN: ccache unavailable, proceeding without compiler cache"
+              fi
+
               cmake --preset orin \
+                -DSEPPIA_BUILD_TESTS=ON \
                 -DCMAKE_C_COMPILER=gcc-12 \
                 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
-                -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia -j2
+                -DCUDAToolkit_ROOT=/usr/local/cuda-12.2 \
+                "${CCACHE_ARGS[@]}"
+              cmake --build --preset orin --target seppia test_dflash2_kernels -j"${JOBS}"
+              if command -v ccache >/dev/null 2>&1; then
+                ccache -s || true
+              fi
+
+              /usr/local/cuda-12.2/bin/cuobjdump --dump-resource-usage build/orin/seppia > /work/out/sm87-resource-usage-full.txt 2>&1 || true
+              chmod -R a+rX /work/.ccache || true
+
               strip --strip-unneeded build/orin/seppia
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia
+              cp build/orin/test_dflash2_kernels /work/out/test_dflash2_kernels
             '
 
+      - name: Save ccache
+        if: always() && steps.ccache_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-orin-sm87-v1-${{ env.CANDIDATE_SHA }}-${{ github.run_id }}
+
+      - name: Summarize sm_87 resource usage and register spills
+        if: always()
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+          src = "out/sm87-resource-usage-full.txt"
+          if not os.path.exists(src):
+              print("No resource usage file found")
+              raise SystemExit(0)
+          txt = open(src, "r", errors="replace").read()
+          pat = re.compile(r"(moe_up_s8tc|moe_down_s8tc|moe_up_shared_s8tc|moe_down_shared_s8tc|conv1d_recurrent_deferred|s8tc_gemv|hc_post_combine|gqa_decode|q4_topk|q4_lm_head|pruned_unembed|s8tc_q6k)")
+          lines = txt.splitlines()
+          out = []
+          keep = False
+          for ln in lines:
+              if ln.lstrip().startswith("Function "):
+                  keep = bool(pat.search(ln))
+              if keep:
+                  out.append(ln)
+          with open("out/sm87-resource-usage.txt", "w") as f:
+              f.write("\n".join(out) + "\n")
+          nfn = sum(1 for l in out if l.lstrip().startswith("Function "))
+          print(f"Matched {nfn} functions, {len(out)} lines")
+          cur = None
+          spills = []
+          regs = []
+          for ln in lines:
+              if ln.lstrip().startswith("Function "):
+                  cur = ln.strip()
+              elif cur and pat.search(cur) and "REG:" in ln:
+                  m_rg = re.search(r"REG:(\d+)", ln)
+                  m_st = re.search(r"STACK:(\d+)", ln)
+                  m_lo = re.search(r"LOCAL:(\d+)", ln)
+                  rg = int(m_rg.group(1)) if m_rg else 0
+                  st = int(m_st.group(1)) if m_st else 0
+                  lo = int(m_lo.group(1)) if m_lo else 0
+                  regs.append((rg, st, lo, cur, ln.strip()))
+                  if st > 0 or lo > 0:
+                      spills.append((st, lo, rg, cur, ln.strip()))
+          spills.sort(reverse=True)
+          print(f"=== Matched functions with STACK>0 or LOCAL>0 ({len(spills)}) ===")
+          for st, lo, rg, fn, info in spills[:80]:
+              print(f"  STACK={st} LOCAL={lo} REG={rg} | {fn[:120]} | {info}")
+          regs.sort(reverse=True)
+          print(f"=== Top 40 highest-REG matched functions ===")
+          for rg, st, lo, fn, info in regs[:40]:
+              print(f"  REG={rg} STACK={st} LOCAL={lo} | {fn[:120]} | {info}")
+          PYEOF
+
       - name: Package and verify archive
-        run: bash scripts/package-orin.sh pack out/seppia dist
+        run: |
+          bash scripts/package-orin.sh pack out/seppia dist
+          bash scripts/package-orin.sh verify dist
+          cp out/test_dflash2_kernels dist/test_dflash2_kernels
+          printf 'candidate_sha=%s\n' "$CANDIDATE_SHA" > dist/candidate-source.txt
+          (
+            cd dist
+            sha256sum test_dflash2_kernels > test_dflash2_kernels.sha256
+            sha256sum --check test_dflash2_kernels.sha256
+          )
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -94,6 +229,26 @@ jobs:
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
             dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
+            dist/candidate-source.txt
+            dist/test_dflash2_kernels
+            dist/test_dflash2_kernels.sha256
+
+      - name: Upload sm_87 resource usage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seppia-orin-sm87-resusage
+          path: |
+            out/sm87-resource-usage.txt
+            out/sm87-resource-usage-full.txt
+          if-no-files-found: ignore
+
+      - name: Upload diagnostic source
+        if: env.CANDIDATE_SHA != '19f5a4dd984071520b8265d0d101fe2b945ede2f'
+        uses: actions/upload-artifact@v4
+        with:
+          name: seppia-orin-l0-diagnostic-source
+          path: seppia-src/tests/l0/dflash2_kernels.cpp
 
   publish-release:
     needs: build-orin-sm87
