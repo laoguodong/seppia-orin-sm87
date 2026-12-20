@@ -19,6 +19,11 @@ on:
         description: "Optional successful CI run ID whose artifact to release without rebuilding"
         required: false
         default: ""
+      source_patch:
+        description: "Optional base64 unified source patch to apply before Orin build"
+        required: false
+        type: string
+        default: ""
       candidate_sha:
         description: "Optional Seppia source commit to validate instead of the fixed candidate"
         required: false
