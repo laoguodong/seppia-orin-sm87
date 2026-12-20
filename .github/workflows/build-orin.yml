@@ -94,7 +94,12 @@ jobs:
             JOBS=$NCPU
           fi
           echo "Using build parallelism: -j${JOBS} (cpus=${NCPU}, mem_mb=${MEM_MB})"
-          docker run --rm             -e JOBS="${JOBS}"             -v "$GITHUB_WORKSPACE:/work"             -w /work/seppia-src             nvidia/cuda:12.2.2-devel-ubuntu20.04             bash -euo pipefail -c '
+          docker run --rm \
+            -e JOBS="${JOBS}" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work/seppia-src \
+            nvidia/cuda:12.2.2-devel-ubuntu20.04 \
+            bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive TZ=UTC
               rm -f /etc/apt/sources.list.d/cuda*.list
               apt-get update
@@ -106,7 +111,10 @@ jobs:
               apt-get install -y --no-install-recommends g++-12 gcc-12 cmake
 
               CCACHE_ARGS=()
-              if curl -fsSL -o /tmp/ccache.tar.xz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-aarch64-musl-static.tar.xz &&                  tar -xJf /tmp/ccache.tar.xz -C /tmp &&                  install -m 0755 /tmp/ccache-4.14.4-linux-aarch64-musl-static/ccache /usr/local/bin/ccache &&                  ccache --version; then
+              if curl -fsSL -o /tmp/ccache.tar.xz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-aarch64-musl-static.tar.xz && \
+                 tar -xJf /tmp/ccache.tar.xz -C /tmp && \
+                 install -m 0755 /tmp/ccache-4.14.4-linux-aarch64-musl-static/ccache /usr/local/bin/ccache && \
+                 ccache --version; then
                 export CCACHE_DIR=/work/.ccache
                 export CCACHE_BASEDIR=/work/seppia-src
                 export CCACHE_NOHASHDIR=true
@@ -122,7 +130,14 @@ jobs:
                 echo "WARN: ccache unavailable, proceeding without compiler cache"
               fi
 
-              cmake --preset orin                 -DSEPPIA_BUILD_TESTS=ON                 -DCMAKE_C_COMPILER=gcc-12                 -DCMAKE_CXX_COMPILER=g++-12                 -DCMAKE_CUDA_HOST_COMPILER=g++-12                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2                 "${CCACHE_ARGS[@]}"
+              cmake --preset orin \
+                -DSEPPIA_BUILD_TESTS=ON \
+                -DCMAKE_C_COMPILER=gcc-12 \
+                -DCMAKE_CXX_COMPILER=g++-12 \
+                -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
+                -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
+                -DCUDAToolkit_ROOT=/usr/local/cuda-12.2 \
+                "${CCACHE_ARGS[@]}"
               cmake --build --preset orin --target seppia test_dflash2_kernels -j"${JOBS}"
               if command -v ccache >/dev/null 2>&1; then
                 ccache -s || true
@@ -156,9 +171,7 @@ jobs:
               if keep:
                   out.append(ln)
           with open("out/sm87-resource-usage.txt", "w") as f:
-              f.write("
-".join(out) + "
-")
+              f.write("\n".join(out) + "\n")
           nfn = sum(1 for l in out if l.lstrip().startswith("Function "))
           print(f"Matched {nfn} functions, {len(out)} lines")
           cur = None
