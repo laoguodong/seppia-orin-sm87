@@ -62,7 +62,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: ccache_restore
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
           key: ccache-orin-sm87-v1-${{ env.CANDIDATE_SHA }}-${{ github.run_id }}
@@ -144,12 +145,20 @@ jobs:
               fi
 
               /usr/local/cuda-12.2/bin/cuobjdump --dump-resource-usage build/orin/seppia > /work/out/sm87-resource-usage-full.txt 2>&1 || true
+              chmod -R a+rX /work/.ccache || true
 
               strip --strip-unneeded build/orin/seppia
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia
               cp build/orin/test_dflash2_kernels /work/out/test_dflash2_kernels
             '
+
+      - name: Save ccache
+        if: always() && steps.ccache_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-orin-sm87-v1-${{ env.CANDIDATE_SHA }}-${{ github.run_id }}
 
       - name: Summarize sm_87 resource usage and register spills
         if: always()
