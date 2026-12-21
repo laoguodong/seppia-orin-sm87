@@ -28,6 +28,11 @@ on:
         description: "Optional Seppia source commit to validate instead of the fixed candidate"
         required: false
         default: ""
+      source_patch:
+        description: "Optional base64 unified source patch applied after checkout"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -67,12 +72,19 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Prepare fixed candidate source
+        env:
+          SOURCE_PATCH: ${{ inputs.source_patch }}
         run: |
           git init -q seppia-src
           git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
           actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
           test "$actual" = "$CANDIDATE_SHA"
           git -C seppia-src checkout --quiet --detach "$actual"
+          if [[ -n "$SOURCE_PATCH" ]]; then
+            printf '%s' "$SOURCE_PATCH" | base64 --decode > "$RUNNER_TEMP/candidate.patch"
+            git -C seppia-src apply --check "$RUNNER_TEMP/candidate.patch"
+            git -C seppia-src apply "$RUNNER_TEMP/candidate.patch"
+          fi
           grep -q 'test_q4_lm_head_topk_gap_remap(ctx)' seppia-src/tests/l0/dflash2_kernels.cpp
           grep -q 'save_slot_checkpoint(0, 1' seppia-src/tests/l0/dflash2_kernels.cpp
           grep -q 'seppia_add_test(l0 dflash2_kernels' seppia-src/CMakeLists.txt
