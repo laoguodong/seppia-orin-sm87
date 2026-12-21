@@ -28,7 +28,6 @@ on:
         description: "Optional Seppia source commit to validate instead of the fixed candidate"
         required: false
         default: ""
-      source_patch:
 permissions:
   contents: read
 
