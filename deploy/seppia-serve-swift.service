@@ -1,0 +1,36 @@
+[Unit]
+Description=Seppia v0.8.0-orin1 Swift draft example
+After=network-online.target
+
+[Service]
+Type=simple
+User=seppia
+Group=seppia
+Environment=HOME=/var/lib/llm/seppia
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+Environment=LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64
+Environment=SEPPIA_BATCH_PLE_OVERLAP=1
+Environment=SEPPIA_DFLASH2_SEGMENTS=0
+Environment=SEPPIA_DFLASH2_C0_RATIO=0.70
+Environment=SEPPIA_DFLASH2_STEP_COST=0.18
+Environment=SEPPIA_DRAFT_TOKENS=7
+Environment=SEPPIA_MAX_BATCH=12
+Environment=SEPPIA_PROMPT_LOGITS=1
+Environment=SEPPIA_ORIN_SMALL_GEMM=1
+Environment=SEPPIA_ORIN_Q8_BF16=0
+Environment=SEPPIA_ORIN_HC_CACHE=1
+Environment=SEPPIA_ORIN_WARM_VERIFY=1
+WorkingDirectory=/var/lib/llm/seppia
+ExecStart=/var/lib/llm/seppia/bin/seppia serve /path/to/model.gguf \
+  --ple-path /path/to/ple.gguf --vision-path /path/to/mmproj.gguf \
+  --drafter dflash2 --drafter-path /path/to/Swift-Qwen4-35B-A3B-Dflash2-Agent \
+  --ple-io direct --ple-cache 2048M --quant kv=seal4,vision=int4 \
+  --ctx 262144 --thinking-answer-reserve 512 --thinking-loop-guard on \
+  --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
+  --host 127.0.0.1 --port 8080 --model-id qwen4-35b-a3b --log-level INFO
+Restart=no
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -10,6 +10,12 @@ This release reserves headroom for the Qwen4 pruned output layer so changes in t
 
 On a 32 GB Orin with Qwen4 35B A3B, two independent paired runs measured **72.67 tokens/s** median single-request decode with the supplied profile, up from 71.46. Warm replay fell from 415.86 to 406.12 ms. The local regression set retained all 21 previously correct answers and gained one. Results vary with prompt and model.
 
+## Optional Swift DFlash2 profile
+
+Using the **same v0.8.0-orin1 executable** with the [Swift draft weights](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3), a draft limit of 7 and step cost 0.18 reached **74.57 tokens/s** in a separate four-round comparison. Warm replay took **393.00 ms**. Both quality runs scored 22/32 with no lost baseline answers. The target model and KV format stayed unchanged. This is a configuration option for users with the separate draft weights.
+
+Use [the Swift service example](deploy/seppia-serve-swift.service) from this branch and set its placeholder paths. The archive contains the original profile. See [the comparison and checksums](docs/BENCH_V080.md#swift-draft-profile) before comparing results across machines.
+
 ## Verify and run
 
 Download the Linux archive and its checksum from the GitHub release. From a clean directory run

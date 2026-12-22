@@ -26,6 +26,21 @@ The executable is byte-identical to the one tested from [CI run 51071259056](htt
 - Base source `aee8a5e096a60905b04a8b45b424621ada2ba3cf`
 - Patch SHA-256 `d6ef3a09bd41ec81fbf20bda14d5a6a7ce6c7fe4c9eae8ab0a29bb97f1428465`
 
+### Swift draft profile
+
+The [Orin v0.7 comparison by hkebei](https://github.com/hkebei/seppia-orin-sm87/blob/323dff736645967d802ae4eeab3800b9d328037f/docs/BENCH_V070_ORIN3.md) motivated a separate Swift draft experiment. We retained the same Heretic UD-IQ4_XS target, Q8_K_XL PLE shard, v0.8.0-orin1 engine and 262144 context limit used in our original test. Only the candidate draft weights, maximum draft length and step cost changed from the previous v0.8 profile.
+
+| Single-request measurement | Paired v0.7 baseline | v0.8 + Swift |
+|---|---:|---:|
+| Median decode, tokens/s | 71.536 | 74.569 |
+| Median warm replay, ms | 415.808 | 392.997 |
+| Median first token at 144066 input tokens, s | 80.263 | 77.553 |
+| Local quality, two independent runs | 21/32 twice | 22/32 twice |
+
+The four candidate decode medians were 73.45, 75.59, 74.86 and 74.08 tokens/s. The 12 cold/warm pairs reproduced exactly, including length and stop reason. All 32 quality replies were stable across the two fresh processes, with no regression on previously solved items. The two engine versions returned different output on 40 of the 44 performance requests.
+
+Use [quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3) as the draft directory. Its model.safetensors SHA-256 is `0aea4af218fe7d7ce29ec34a4e44e1adc3705f9d53cd366ba6b84e8023a5145e`. Use `SEPPIA_DRAFT_TOKENS=7` and `SEPPIA_DFLASH2_STEP_COST=0.18`. Keep the prefix shortlist and C0 ratio 0.70. The draft weights are distributed separately by their publisher. The original profile remains available for comparison.
+
 ### Measurement details
 
 Each run used AB, BA, AB, BA with a fresh engine process per arm. Each process received a warmup request, three pairs of cold and warm 1033-token requests with a 32-token output limit, three decode requests capped at 128 tokens, and one long request capped at one output token. The synthetic input repeats a short list of words and asks for a one-sentence explanation of a radix tree, with per-request markers. The quality set was repeated in the first and fourth rounds and covered math, logic, code reading, text extraction, JSON and long context retrieval.
