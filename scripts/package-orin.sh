@@ -29,11 +29,12 @@ pack() (
     stage=$(mktemp -d "$dist/.package.XXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
 
-    install -d -m 0755 "$stage/$root/bin" "$stage/$root/deploy"
+    install -d -m 0755 "$stage/$root/bin" "$stage/$root/deploy" "$stage/$root/docs"
     chmod 0755 "$stage/$root"
     install -m 0755 -- "$1" "$stage/$binary"
     install -m 0644 -- "$repo/deploy/seppia-serve.service" "$stage/$root/deploy/"
-    install -m 0644 -- "$repo/BASE_COMMIT.txt" "$repo/README.md" "$repo/LICENSE" "$stage/$root/"
+    install -m 0644 -- "$repo/docs/BENCH_V080.md" "$stage/$root/docs/"
+    install -m 0644 -- "$repo/BASE_COMMIT.txt" "$repo/README.md" "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.txt" "$stage/$root/"
 
     cd -- "$stage"
     sha256sum -- "$binary" > "$sums"

@@ -1,90 +1,22 @@
 name: Build Seppia Orin sm_87
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "v*"
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Optional tag name (e.g. v0.7.0-orin3) to publish a GitHub Release"
-        required: false
-        default: ""
-      artifact_run_id:
-        description: "Optional successful CI run ID whose artifact to release without rebuilding"
-        required: false
-        default: ""
-      source_patch:
-        description: "Optional base64 unified source patch to apply before Orin build"
-        required: false
-        type: string
-        default: ""
-      candidate_sha:
-        description: "Optional Seppia source commit to validate instead of the fixed candidate"
-        required: false
-        default: ""
+
 permissions:
   contents: read
 
-env:
-  CANDIDATE_REPOSITORY: https://github.com/laoguodong/seppia.git
-  CANDIDATE_SHA: ${{ inputs.candidate_sha || vars.ORIN_VALIDATION_CANDIDATE_SHA || '19f5a4dd984071520b8265d0d101fe2b945ede2f' }}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  preflight:
-    if: github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == ''
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify fixed candidate source
-        run: |
-          git init -q seppia-src
-          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
-          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
-          test "$actual" = "$CANDIDATE_SHA"
-          git -C seppia-src checkout --quiet --detach "$actual"
-          printf 'candidate_sha=%s\n' "$actual" > "$RUNNER_TEMP/candidate-source.txt"
-
   build-orin-sm87:
-    needs: preflight
-    if: >-
-      !cancelled() &&
-      (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') &&
-      (github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == '')
     runs-on: ubuntu-24.04-arm
     steps:
-      - name: Checkout seppia-orin-sm87
-        uses: actions/checkout@v4
-
-      - name: Prepare fixed candidate source
-        env:
-          SOURCE_PATCH: ${{ inputs.source_patch }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned v0.8 source
         run: |
-          git init -q seppia-src
-          git -C seppia-src fetch --depth 1 "$CANDIDATE_REPOSITORY" "$CANDIDATE_SHA"
-          actual=$(git -C seppia-src rev-parse 'FETCH_HEAD^{commit}')
-          test "$actual" = "$CANDIDATE_SHA"
-          git -C seppia-src checkout --quiet --detach "$actual"
-          if [[ -n "$SOURCE_PATCH" ]]; then
-            printf '%s' "$SOURCE_PATCH" | base64 --decode > "$RUNNER_TEMP/candidate.patch"
-            git -C seppia-src apply --check "$RUNNER_TEMP/candidate.patch"
-            git -C seppia-src apply "$RUNNER_TEMP/candidate.patch"
-          fi
-          grep -q 'test_q4_lm_head_topk_gap_remap(ctx)' seppia-src/tests/l0/dflash2_kernels.cpp
-          grep -q 'save_slot_checkpoint(0, 1' seppia-src/tests/l0/dflash2_kernels.cpp
-          grep -q 'seppia_add_test(l0 dflash2_kernels' seppia-src/CMakeLists.txt
-          mkdir -p out
-          printf 'candidate_sha=%s\n' "$actual" > out/source.txt
-
+          bash scripts/prepare-seppia.sh seppia-src
+          echo "CANDIDATE_SHA=$(sed -n 's/^commit=//p' BASE_COMMIT.txt)" >> "$GITHUB_ENV"
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
@@ -139,61 +71,3 @@ jobs:
             dist/candidate-source.txt
             dist/test_dflash2_kernels
             dist/test_dflash2_kernels.sha256
-
-      - name: Upload diagnostic source
-        if: env.CANDIDATE_SHA != '19f5a4dd984071520b8265d0d101fe2b945ede2f'
-        uses: actions/upload-artifact@v4
-        with:
-          name: seppia-orin-l0-diagnostic-source
-          path: seppia-src/tests/l0/dflash2_kernels.cpp
-
-  publish-release:
-    needs: build-orin-sm87
-    if: >-
-      !cancelled() &&
-      (
-        startsWith(github.ref, 'refs/tags/v') ||
-        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-      ) &&
-      (
-        needs.build-orin-sm87.result == 'success' ||
-        (needs.build-orin-sm87.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != '')
-      )
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Download build artifact (current run)
-        if: github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: seppia-orin-sm87-linux-aarch64
-          path: dist
-
-      - name: Download build artifact (existing run)
-        if: github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: seppia-orin-sm87-linux-aarch64
-          run-id: ${{ inputs.artifact_run_id }}
-          github-token: ${{ github.token }}
-          path: dist
-
-      - name: Verify downloaded release assets
-        run: bash scripts/package-orin.sh verify dist
-
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-          name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          files: |
-            dist/seppia-orin-sm87-linux-aarch64.tar.gz
-            dist/SHA256SUMS.txt
-            dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
