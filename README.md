@@ -1,6 +1,6 @@
 # Seppia v0.8.0-orin1
 
-NVIDIA Orin 路 Linux AArch64 路 SM 8.7 路 CUDA 12.2 路 Ubuntu 20.04 ABI
+NVIDIA Orin · Linux AArch64 · SM 8.7 · CUDA 12.2 · Ubuntu 20.04 ABI
 
 This is a modified Seppia build. **[Business Source License 1.1](LICENSE)** applies. Review the production use terms and [third-party notices](THIRD_PARTY_NOTICES.txt) before use. No model weights are included.
 
@@ -13,6 +13,8 @@ On a 32 GB Orin with Qwen4 35B A3B, two independent paired runs measured **72.67
 ## Optional Swift DFlash2 profile
 
 Using the **same v0.8.0-orin1 executable** with the [Swift draft weights](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3), a draft limit of 7 and step cost 0.18 reached **74.57 tokens/s** in a separate four-round comparison. Warm replay took **393.00 ms**. Both quality runs scored 22/32 with no lost baseline answers. The target model and KV format stayed unchanged. This is a configuration option for users with the separate draft weights.
+
+On a separate set of 12 English and Chinese tasks, Swift measured **77.41 tokens/s** median against 77.82 for v0.7. It also took 1572 ms for warm replay against 1542 ms. Only three tasks exceeded 100 tokens/s in both Swift runs. Keep the original profile for general use and measure Swift on your workload before switching.
 
 Use [the Swift service example](deploy/seppia-serve-swift.service) from this branch and set its placeholder paths. The archive contains the original profile. See [the comparison and checksums](docs/BENCH_V080.md#swift-draft-profile) before comparing results across machines.
 
