@@ -10,6 +10,12 @@ This release reserves headroom for the Qwen4 pruned output layer so changes in t
 
 On a 32 GB Orin with Qwen4 35B A3B, two independent paired runs measured **72.67 tokens/s** median single-request decode with the supplied profile, up from 71.46. Warm replay fell from 415.86 to 406.12 ms. The local regression set retained all 21 previously correct answers and gained one. Results vary with prompt and model.
 
+## Optional Quant Mind DFlash2 profile
+
+The [Quant Mind Uncensored Agent profile](deploy/seppia-serve-quant-mind.service) reached **76.52 tokens/s** median single-request decode in four paired rounds, up 7.16% from 71.40 on v0.7. Warm replay fell from 416.14 to 374.41 ms. Two checks scored 22/32 each, retaining every previously correct answer. This profile uses the released v0.8.0-orin1 binary with [separate draft weights](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50). The target model is unchanged.
+
+On 12 additional English and Chinese tasks, the median rose from 77.89 to 80.32 tokens/s while pooled throughput fell from 81.96 to 81.21 tokens/s. Only three tasks exceeded 100 tokens/s in both runs. See [the settings and workload breakdown](docs/BENCH_V080.md#quant-mind-uncensored-agent-profile). The release archive still contains the original profile.
+
 ## Optional Swift DFlash2 profile
 
 Using the **same v0.8.0-orin1 executable** with the [Swift draft weights](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3), a draft limit of 7 and step cost 0.18 reached **74.57 tokens/s** in a separate four-round comparison. Warm replay took **393.00 ms**. Both quality runs scored 22/32 with no lost baseline answers. The target model and KV format stayed unchanged. This is a configuration option for users with the separate draft weights.
