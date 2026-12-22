@@ -14,9 +14,13 @@ if [[ ! $base_commit =~ ^[0-9a-f]{40}$ ]]; then
     exit 1
 fi
 
+expected=$(sed -n 's/^patch_sha256=//p' "$repo/BASE_COMMIT.txt")
+[[ $expected =~ ^[0-9a-f]{64}$ ]]
+actual=$(sha256sum < "$repo/patches/seppia-orin-sm87.patch")
+[[ ${actual%% *} == "$expected" ]]
 mkdir -- "$target"
 git init -q -- "$target"
-git -C "$target" fetch --depth 1 https://github.com/sfumato-ai/seppia.git "$base_commit"
+git -C "$target" fetch --depth 1 https://github.com/laoguodong/seppia.git "$base_commit"
 if [[ $(git -C "$target" rev-parse 'FETCH_HEAD^{commit}') != "$base_commit" ]]; then
     printf '%s\n' 'Fetched upstream commit does not match BASE_COMMIT.txt' >&2
     exit 1

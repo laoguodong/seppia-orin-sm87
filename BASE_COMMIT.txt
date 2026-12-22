@@ -1,22 +1,7 @@
-Upstream Repo:    https://github.com/sfumato-ai/seppia
-Upstream Version: v0.7.0+4 (includes PR #232 MTP scratch fix)
-Upstream Commit:  5a16f30ea1283d79c73bee2e6a9912b8678172a8
-commit=5a16f30ea1283d79c73bee2e6a9912b8678172a8
-Upstream License: Business Source License 1.1 (BUSL-1.1)
-
-Target Hardware:  NVIDIA DRIVE Orin / Jetson Orin (Tegra234, ARM64 aarch64, sm_87, 16 SMs, 32 GB Unified Memory)
-Build Container:  nvidia/cuda:12.2.2-devel-ubuntu20.04 (nvcc 12.2.140, g++-12, glibc <= 2.31)
-Patch Notes:
-  - Unified memory non-VMM fallback, MemAvailable budget, zero MoE pin budget, auto host KV parking guard
-  - CUDA 12.2 / Ubuntu 20.04 compat: std::to_array -> std::array, IORING_OP_READ=22 (Linux 5.4 header), <format> -> spdlog/fmt
-  - Live /v1/stats active_job telemetry (phase, prompt_tokens, generated_tokens, decode_tok_s, real-time kv.used_tokens)
-  - Unlock DFlash2 8-node tree verify under --ple-io direct/mmap via TreeSpec host PLE lookup
-  - Decouple hybrid drafter --draft-tokens (< 15) from suffix wide_max_tokens (preserve 15..127 wide bursts)
-  - Tighten tree-parent validation (p < node) via shared host/device ple_hash.h + GPU parity test; unify k_wide_min_draft_tokens = 15
-  - Preserve HybridDFlash2 tree_wide_win_ via AIMD halving (std::max(8, win / 2)) instead of hard-reset to 8
-  - Segment Qwen4 248K DFlash2 shortlist via 6-tier row-mapped compact_q4 + 1-gap tile skip (33792/59424/66560/92192/122368/149376/248320, q4=148864)
-  - Overlap GPU Layer-0 pre_ple decode with Direct-PLE host hashing / DirectUring I/O (SEPPIA_PLE_OVERLAP)
-  - Calibrate Orin SM87 MoE Bellman adaptive stop (step_cost=0.068, c0=0.70, linear max_tokens=7 default while keeping wide=127 bursts; SEPPIA_DFLASH2_TREE/STEP_COST/C0_RATIO overrides)
-  - Port upstream GDN fused conv1d+recurrent s4/tree kernels + ping-pong DeferredBanks commit folding (SEPPIA_GDN_FOLD)
-  - Port DFlash2 fused int4/bf16 gemv_swiglu MLP kernels & MoE s8tc_up fused warp0 worklist + coherent pdl_load_gpu_relaxed reads
-  - Overlap linear commit_decode_deferred on aux_stream with DFlash2::advance (SEPPIA_ASYNC_LINEAR_COMMIT) + wide pre_ple/post_ple CUDA graph capture (SEPPIA_WIDE_GRAPH)
+source=https://github.com/laoguodong/seppia.git
+commit=aee8a5e096a60905b04a8b45b424621ada2ba3cf
+version=v0.8.0-orin1
+patch_sha256=d6ef3a09bd41ec81fbf20bda14d5a6a7ce6c7fe4c9eae8ab0a29bb97f1428465
+target=linux-aarch64-sm87
+container=nvidia/cuda:12.2.2-devel-ubuntu20.04
+license=BUSL-1.1

@@ -37,7 +37,7 @@ jobs:
         run: |
           bash scripts/prepare-seppia.sh seppia-src
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
-            -x c++ seppia-src/tests/orin/ple_hash_test.cu -o "$RUNNER_TEMP/ple_hash_test"
+            -x c++ tests/ple_hash_test.cpp -o "$RUNNER_TEMP/ple_hash_test"
           "$RUNNER_TEMP/ple_hash_test"
 
   build-orin-sm87:
@@ -51,7 +51,7 @@ jobs:
       - name: Checkout seppia-orin-sm87
         uses: actions/checkout@v4
 
-      - name: Prepare pinned upstream source
+      - name: Prepare pinned v0.8 source
         run: bash scripts/prepare-seppia.sh seppia-src
 
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
@@ -72,19 +72,30 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends g++-12 gcc-12 cmake
               cmake --preset orin \
+                -DSEPPIA_BUILD_TESTS=ON \
                 -DCMAKE_C_COMPILER=gcc-12 \
                 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia -j2
+              cmake --build --preset orin --target seppia test_dflash2_kernels -j2
               strip --strip-unneeded build/orin/seppia
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia
+              cp build/orin/test_dflash2_kernels /work/out/test_dflash2_kernels
             '
 
       - name: Package and verify archive
-        run: bash scripts/package-orin.sh pack out/seppia dist
+        run: |
+          bash scripts/package-orin.sh pack out/seppia dist
+          bash scripts/package-orin.sh verify dist
+          cp out/test_dflash2_kernels dist/test_dflash2_kernels
+          cp BASE_COMMIT.txt dist/candidate-source.txt
+          (
+            cd dist
+            sha256sum test_dflash2_kernels > test_dflash2_kernels.sha256
+            sha256sum --check test_dflash2_kernels.sha256
+          )
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -94,6 +105,9 @@ jobs:
             dist/seppia-orin-sm87-linux-aarch64.tar.gz
             dist/SHA256SUMS.txt
             dist/seppia-orin-sm87-linux-aarch64.tar.gz.sha256
+            dist/candidate-source.txt
+            dist/test_dflash2_kernels
+            dist/test_dflash2_kernels.sha256
 
   publish-release:
     needs: build-orin-sm87
