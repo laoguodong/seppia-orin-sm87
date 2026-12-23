@@ -86,6 +86,308 @@ index 2258437..9316fdc 100644
      {
        "name": "release",
        "configurePreset": "release"
+diff --git a/include/seppia/draft.h b/include/seppia/draft.h
+index 6b48025..b955bb1 100644
+--- a/include/seppia/draft.h
++++ b/include/seppia/draft.h
+@@ -47,14 +47,14 @@ enum class Kind : uint8_t {
+     hybrid,
+ };
+ 
+-inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
++inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 6>{{
+     {"none", Kind::none},
+     {"dspark", Kind::dspark},
+     {"dflash2", Kind::dflash2},
+     {"mtp", Kind::mtp},
+     {"suffix", Kind::suffix},
+     {"hybrid", Kind::hybrid},
+-});
++    }};
+ 
+ enum class Mode : uint8_t {
+     distribution,
+diff --git a/include/seppia/edit.h b/include/seppia/edit.h
+index 65db587..a5ab99b 100644
+--- a/include/seppia/edit.h
++++ b/include/seppia/edit.h
+@@ -22,12 +22,12 @@ enum class Kind : uint8_t {
+     combined,
+ };
+ 
+-inline constexpr auto k_kind_names = std::to_array<std::pair<std::string_view, Kind>>({
++inline constexpr auto k_kind_names = std::array<std::pair<std::string_view, Kind>, 4>{{
+     {"none", Kind::none},
+     {"ablation", Kind::ablation},
+     {"steer", Kind::steer},
+     {"combined", Kind::combined},
+-});
++    }};
+ 
+ constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
+ 
+diff --git a/include/seppia/engine.h b/include/seppia/engine.h
+index 803f242..4076875 100644
+--- a/include/seppia/engine.h
++++ b/include/seppia/engine.h
+@@ -158,14 +158,14 @@ enum class CancelReason : uint8_t {
+ };
+ 
+ inline constexpr auto k_cancel_reason_names =
+-    std::to_array<std::pair<std::string_view, CancelReason>>({
++    std::array<std::pair<std::string_view, CancelReason>, 6>{{
+         {"none", CancelReason::none},
+         {"stop_sequence", CancelReason::stop_sequence},
+         {"client_disconnect", CancelReason::client_disconnect},
+         {"admin", CancelReason::admin_cancel},
+         {"timeout", CancelReason::timeout},
+         {"shutdown", CancelReason::shutdown},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(CancelReason r) noexcept {
+     return lookup_name(k_cancel_reason_names, r);
+@@ -260,12 +260,12 @@ enum class ReuseMode : uint8_t {
+     parked,
+ };
+ 
+-inline constexpr auto k_reuse_names = std::to_array<std::pair<std::string_view, ReuseMode>>({
++inline constexpr auto k_reuse_names = std::array<std::pair<std::string_view, ReuseMode>, 4>{{
+     {"none", ReuseMode::none},
+     {"extend", ReuseMode::extend},
+     {"checkpoint", ReuseMode::checkpoint},
+     {"parked", ReuseMode::parked},
+-});
++    }};
+ 
+ constexpr std::string_view name_of(ReuseMode m) noexcept { return lookup_name(k_reuse_names, m); }
+ 
+@@ -276,12 +276,12 @@ enum class FinishReason : uint8_t {
+     cancelled,
+ };
+ 
+-inline constexpr auto k_finish_names = std::to_array<std::pair<std::string_view, FinishReason>>({
++inline constexpr auto k_finish_names = std::array<std::pair<std::string_view, FinishReason>, 4>{{
+     {"stop", FinishReason::stop},
+     {"length", FinishReason::length},
+     {"ctx_limit", FinishReason::ctx_limit},
+     {"cancelled", FinishReason::cancelled},
+-});
++    }};
+ 
+ constexpr std::string_view name_of(FinishReason r) noexcept { return lookup_name(k_finish_names, r); }
+ 
+@@ -328,10 +328,10 @@ enum class LoraMode : uint8_t {
+     dynamic,
+ };
+ 
+-inline constexpr auto k_lora_mode_names = std::to_array<std::pair<std::string_view, LoraMode>>({
++inline constexpr auto k_lora_mode_names = std::array<std::pair<std::string_view, LoraMode>, 2>{{
+     {"folded", LoraMode::folded},
+     {"dynamic", LoraMode::dynamic},
+-});
++    }};
+ 
+ constexpr std::string_view name_of(LoraMode m) noexcept {
+     return lookup_name(k_lora_mode_names, m);
+diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
+index f3411d7..b6eb12d 100644
+--- a/include/seppia/gpu.h
++++ b/include/seppia/gpu.h
+@@ -31,16 +31,16 @@ enum class Preset : uint8_t {
+     none,
+ };
+ 
+-inline constexpr auto k_preset_names = std::to_array<std::pair<std::string_view, Preset>>({
++inline constexpr auto k_preset_names = std::array<std::pair<std::string_view, Preset>, 5>{{
+     {"auto", Preset::auto_pick},
+     {"3090", Preset::rtx_3090},
+     {"4090", Preset::rtx_4090},
+     {"5090", Preset::rtx_5090},
+     {"none", Preset::none},
+-});
++    }};
+ 
+ inline constexpr auto k_vision_format_names =
+-    std::to_array<std::pair<std::string_view, VisionFormat>>({
++    std::array<std::pair<std::string_view, VisionFormat>, 8>{{
+         {"auto", VisionFormat::auto_pick},
+         {"bf16", VisionFormat::bf16},
+         {"fp8", VisionFormat::fp8},
+@@ -49,14 +49,14 @@ inline constexpr auto k_vision_format_names =
+         {"nvfp4", VisionFormat::nvfp4},
+         {"int4", VisionFormat::int4},
+         {"w4a8", VisionFormat::int4},
+-    });
++    }};
+ 
+ inline constexpr auto k_vision_mode_names =
+-    std::to_array<std::pair<std::string_view, VisionMode>>({
++    std::array<std::pair<std::string_view, VisionMode>, 3>{{
+         {"off", VisionMode::off},
+         {"resident", VisionMode::resident},
+         {"dynamic", VisionMode::dynamic},
+-    });
++    }};
+ 
+ enum class CtxMode : uint8_t {
+     fixed,
+diff --git a/include/seppia/kv.h b/include/seppia/kv.h
+index 41609c4..d612489 100644
+--- a/include/seppia/kv.h
++++ b/include/seppia/kv.h
+@@ -28,7 +28,7 @@ enum class Format : uint8_t {
+     seal2,
+ };
+ 
+-inline constexpr auto k_format_names = std::to_array<std::pair<std::string_view, Format>>({
++inline constexpr auto k_format_names = std::array<std::pair<std::string_view, Format>, 12>{{
+     {"bf16", Format::bf16},
+     {"fp8", Format::fp8},
+     {"int8", Format::int8},
+@@ -41,7 +41,7 @@ inline constexpr auto k_format_names = std::to_array<std::pair<std::string_view,
+     {"seal42", Format::seal42},
+     {"seal3", Format::seal3},
+     {"seal2", Format::seal2},
+-});
++    }};
+ 
+ inline constexpr std::size_t k_format_count = k_format_names.size();
+ 
+diff --git a/include/seppia/memory_plan.h b/include/seppia/memory_plan.h
+index 69b9d0d..784be5d 100644
+--- a/include/seppia/memory_plan.h
++++ b/include/seppia/memory_plan.h
+@@ -59,11 +59,11 @@ enum class ExpertBacking : uint8_t {
+ };
+ 
+ inline constexpr auto k_expert_backing_names =
+-    std::to_array<std::pair<std::string_view, ExpertBacking>>({
++    std::array<std::pair<std::string_view, ExpertBacking>, 3>{{
+         {"none", ExpertBacking::none},
+         {"pinned_ram", ExpertBacking::pinned_ram},
+         {"file_mmap", ExpertBacking::file_mmap},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(ExpertBacking backing) noexcept {
+     return lookup_name(k_expert_backing_names, backing);
+diff --git a/include/seppia/tier.h b/include/seppia/tier.h
+index bcc8a61..ad6b3ff 100644
+--- a/include/seppia/tier.h
++++ b/include/seppia/tier.h
+@@ -42,11 +42,11 @@ enum class CacheIsolation : uint8_t {
+ };
+ 
+ inline constexpr auto k_cache_isolation_names =
+-    std::to_array<std::pair<std::string_view, CacheIsolation>>({
++    std::array<std::pair<std::string_view, CacheIsolation>, 3>{{
+         {"global", CacheIsolation::global},
+         {"tenant", CacheIsolation::tenant},
+         {"off", CacheIsolation::off},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(CacheIsolation mode) noexcept {
+     return lookup_name(k_cache_isolation_names, mode);
+@@ -67,11 +67,11 @@ enum class RecurrentStateDtype : uint8_t {
+ };
+ 
+ inline constexpr auto k_recurrent_state_dtype_names =
+-    std::to_array<std::pair<std::string_view, RecurrentStateDtype>>({
++    std::array<std::pair<std::string_view, RecurrentStateDtype>, 3>{{
+         {"fp32", RecurrentStateDtype::fp32},
+         {"fp16", RecurrentStateDtype::fp16},
+         {"bf16", RecurrentStateDtype::bf16},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
+     return lookup_name(k_recurrent_state_dtype_names, dtype);
+diff --git a/include/seppia/types.h b/include/seppia/types.h
+index 2426ac0..dc8363f 100644
+--- a/include/seppia/types.h
++++ b/include/seppia/types.h
+@@ -101,12 +101,12 @@ enum class PleIoPreference : uint8_t {
+ };
+ 
+ inline constexpr auto k_ple_io_names =
+-    std::to_array<std::pair<std::string_view, PleIoPreference>>({
++    std::array<std::pair<std::string_view, PleIoPreference>, 4>{{
+         {"auto", PleIoPreference::auto_pick},
+         {"direct", PleIoPreference::direct},
+         {"mmap", PleIoPreference::mmap},
+         {"ram", PleIoPreference::ram},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(PleIoPreference p) noexcept {
+     return lookup_name(k_ple_io_names, p);
+@@ -119,11 +119,11 @@ enum class SpillMode : uint8_t {
+ };
+ 
+ inline constexpr auto k_spill_mode_names =
+-    std::to_array<std::pair<std::string_view, SpillMode>>({
++    std::array<std::pair<std::string_view, SpillMode>, 3>{{
+         {"auto", SpillMode::auto_pick},
+         {"hybrid", SpillMode::hybrid},
+         {"gpu", SpillMode::gpu},
+-    });
++    }};
+ 
+ constexpr std::string_view name_of(SpillMode m) noexcept {
+     return lookup_name(k_spill_mode_names, m);
+diff --git a/include/seppia/weights.h b/include/seppia/weights.h
+index 4ac392d..b40ba90 100644
+--- a/include/seppia/weights.h
++++ b/include/seppia/weights.h
+@@ -103,7 +103,7 @@ enum class DenseFormat : uint8_t {
+ 
+ static_assert(static_cast<uint8_t>(DenseFormat::exl3) == 15);
+ 
+-inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, DenseFormat>>({
++inline constexpr auto k_dense_names = std::array<std::pair<std::string_view, DenseFormat>, 30>{{
+     {"bf16", DenseFormat::bf16},
+     {"fp8", DenseFormat::fp8},
+     {"int8", DenseFormat::int8},
+@@ -134,13 +134,13 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view,
+     {"iq2_s", DenseFormat::iq2_s},
+     {"iq3_xxs", DenseFormat::iq3_xxs},
+     {"iq3_s", DenseFormat::iq3_s},
+-});
++    }};
+ static_assert(k_dense_names.size() == 30);
+ 
+ using kernels::ExpertFormat;
+ static_assert(static_cast<uint8_t>(ExpertFormat::exl3) == 17);
+ 
+-inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
++inline constexpr auto k_expert_names = std::array<std::pair<std::string_view, ExpertFormat>, 29>{{
+     {"nvfp4", ExpertFormat::nvfp4},
+     {"mxfp8", ExpertFormat::mxfp8},
+     {"bf16", ExpertFormat::bf16},
+@@ -170,7 +170,7 @@ inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view,
+     {"iq3_xxs", ExpertFormat::iq3_xxs},
+     {"iq3_s", ExpertFormat::iq3_s},
+     {"mxfp8_block32", ExpertFormat::mxfp8_block32},
+-});
++    }};
+ static_assert(k_expert_names.size() == 29);
+ 
+ enum class Exl3DenseMode : uint8_t {
+@@ -179,10 +179,10 @@ enum class Exl3DenseMode : uint8_t {
+ };
+ 
+ inline constexpr auto k_exl3_dense_names =
+-    std::to_array<std::pair<std::string_view, Exl3DenseMode>>({
++    std::array<std::pair<std::string_view, Exl3DenseMode>, 2>{{
+         {"native", Exl3DenseMode::native},
+         {"q8_0", Exl3DenseMode::q8_0},
+-    });
++    }};
+ 
+ using kernels::Exl3Codebook;
+ using kernels::ExpertLayout;
 diff --git a/src/cli/doctor.h b/src/cli/doctor.h
 index e538e6d..5341a71 100644
 --- a/src/cli/doctor.h
@@ -234,6 +536,51 @@ index e538e6d..5341a71 100644
                                   detail::fmt_gb_u64(r.ram_total_bytes))
                     : std::string("unknown"));
  
+diff --git a/src/cli/serve.cpp b/src/cli/serve.cpp
+index 066641c..b4b6504 100644
+--- a/src/cli/serve.cpp
++++ b/src/cli/serve.cpp
+@@ -36,7 +36,7 @@
+ namespace seppia::cli {
+ namespace {
+ 
+-constexpr auto k_log_levels = std::to_array<std::pair<std::string_view, log::Level>>({
++constexpr auto k_log_levels = std::array<std::pair<std::string_view, log::Level>, 7>{{
+     {"trace", log::Level::trace},
+     {"debug", log::Level::debug},
+     {"info", log::Level::info},
+@@ -44,7 +44,7 @@ constexpr auto k_log_levels = std::to_array<std::pair<std::string_view, log::Lev
+     {"warning", log::Level::warn},
+     {"error", log::Level::error},
+     {"off", log::Level::off},
+-});
++    }};
+ 
+ std::string resolve_key_source(const ArgParser& ap, std::string_view flag_name,
+                                std::string_view file_flag, std::string_view inline_val,
+diff --git a/src/core/os/direct_io.cpp b/src/core/os/direct_io.cpp
+index bfac04b..051bcb4 100644
+--- a/src/core/os/direct_io.cpp
++++ b/src/core/os/direct_io.cpp
+@@ -82,6 +82,9 @@ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
+ }
+ #elif defined(__linux__) && defined(O_DIRECT) && defined(__NR_io_uring_setup) && \
+     defined(__NR_io_uring_enter)
++// IORING_OP_READ (opcode 22) was added in Linux 5.6. Keep the UAPI value
++// explicit so this source also builds against older distro headers (e.g. Ubuntu 20.04).
++inline constexpr uint8_t k_uring_op_read = 22;
+ std::atomic<bool> g_uring_disabled{false};
+ 
+ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
+@@ -235,7 +238,7 @@ struct DirectUring {
+             const uint32_t idx = tail & sq_mask;
+             struct io_uring_sqe& sqe = sqes[idx];
+             std::memset(&sqe, 0, sizeof(sqe));
+-            sqe.opcode = IORING_OP_READ;
++            sqe.opcode = k_uring_op_read;
+             sqe.fd = fd;
+             sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
+             sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
 diff --git a/src/core/perf.cpp b/src/core/perf.cpp
 index 1b89b1d..0977c2b 100644
 --- a/src/core/perf.cpp
@@ -1043,9 +1390,27 @@ index 1462abb..683ef13 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index e146f70..a275ac3 100644
+index e146f70..9567116 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
+@@ -46,7 +46,7 @@ enum class ArchFamily : uint8_t {
+     muse_glimmer,
+ };
+ 
+-inline constexpr auto k_arch_family_names = std::to_array<std::pair<std::string_view, ArchFamily>>({
++inline constexpr auto k_arch_family_names = std::array<std::pair<std::string_view, ArchFamily>, 10>{{
+     {"unknown", ArchFamily::unknown},
+     {"inkling2", ArchFamily::inkling2},
+     {"qwen3", ArchFamily::qwen3},
+@@ -57,7 +57,7 @@ inline constexpr auto k_arch_family_names = std::to_array<std::pair<std::string_
+     {"deepseek", ArchFamily::deepseek},
+     {"nemochonk", ArchFamily::nemochonk},
+     {"muse_glimmer", ArchFamily::muse_glimmer},
+-});
++    }};
+ 
+ constexpr std::string_view name_of(ArchFamily family) noexcept {
+     return lookup_name(k_arch_family_names, family);
 @@ -232,6 +232,9 @@ class ModelRuntime {
      virtual void set_slot_modifiers(int32_t /*slot_id*/, const Sampling& /*sampling*/,
                                      std::span<const int32_t> /*history_tokens*/) {}
@@ -1702,6 +2067,19 @@ index dc1a042..43603c6 100644
          test_checkpoint_lifecycle_all_kv_formats();
          test_checkpoint_ancestry_ladder_and_evict_queue_skip();
      });
+diff --git a/tests/cpu/models/muse_glimmer.cpp b/tests/cpu/models/muse_glimmer.cpp
+index e4fddee..29ebe09 100644
+--- a/tests/cpu/models/muse_glimmer.cpp
++++ b/tests/cpu/models/muse_glimmer.cpp
+@@ -638,7 +638,7 @@ void test_verbatim_chat_template_and_prompt_metadata() {
+             {"defer_loading", false},
+             {"tools", Json::array()},
+         },
+-    });
++    }};
+ 
+     const Json tool_msgs = Json::array({
+         {{"role", "user"}, {"content", "Check weather in Rome"}},
 diff --git a/tests/cpu/weights/policy.cpp b/tests/cpu/weights/policy.cpp
 index 0ab6818..6aea15a 100644
 --- a/tests/cpu/weights/policy.cpp
@@ -1723,26 +2101,3 @@ index 0ab6818..6aea15a 100644
                                      }
                                  }
                              }
-diff --git a/src/core/os/direct_io.cpp b/src/core/os/direct_io.cpp
-index bfac04b..051bcb4 100644
---- a/src/core/os/direct_io.cpp
-+++ b/src/core/os/direct_io.cpp
-@@ -82,6 +82,9 @@ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
- }
- #elif defined(__linux__) && defined(O_DIRECT) && defined(__NR_io_uring_setup) && \
-     defined(__NR_io_uring_enter)
-+// IORING_OP_READ (opcode 22) was added in Linux 5.6. Keep the UAPI value
-+// explicit so this source also builds against older distro headers (e.g. Ubuntu 20.04).
-+inline constexpr uint8_t k_uring_op_read = 22;
- std::atomic<bool> g_uring_disabled{false};
- 
- bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
-@@ -235,7 +238,7 @@ struct DirectUring {
-             const uint32_t idx = tail & sq_mask;
-             struct io_uring_sqe& sqe = sqes[idx];
-             std::memset(&sqe, 0, sizeof(sqe));
--            sqe.opcode = IORING_OP_READ;
-+            sqe.opcode = k_uring_op_read;
-             sqe.fd = fd;
-             sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
-             sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
