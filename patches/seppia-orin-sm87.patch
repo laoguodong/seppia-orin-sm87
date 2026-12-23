@@ -220,6 +220,26 @@ index c90e7f6..1e83e56 100644
  void Loop::park_evicted_checkpoint(const KvEvictedCheckpoint& evicted) {
 +    if (evicted.matched_tokens % kv_pool_.config().page_tokens != 0) return;
      if (store_ == nullptr || cfg_.cache_isolation == tier::CacheIsolation::off) return;
+diff --git a/src/kernels/common/s8tc_moe_layout.h b/src/kernels/common/s8tc_moe_layout.h
+index 456a66e..b6f8bdc 100644
+--- a/src/kernels/common/s8tc_moe_layout.h
++++ b/src/kernels/common/s8tc_moe_layout.h
+@@ -165,2 +165,9 @@ SEPPIA_S8TC_HD uint32_t s8tc_load_u32(const void* ptr) noexcept {
+ 
++SEPPIA_S8TC_HD uint32_t s8tc_iq4_selectors(uint32_t q) noexcept {
++    const uint32_t paired =
++        (q & 0xF00FF00Fu) | ((q & 0x00F000F0u) << 4) | ((q & 0x0F000F00u) >> 4);
++    return (paired & 0xFF0000FFu) | ((paired & 0x0000FF00u) << 8) |
++           ((paired & 0x00FF0000u) >> 8);
++}
++
+ template <ExpertFormat k_fmt>
+@@ -172,3 +179,4 @@ SEPPIA_S8TC_HD S8tcU32x2 s8tc_pack_ql(const uint8_t* blk_row0, const uint8_t* bl
+             8u + static_cast<std::size_t>(sub) * 16u + static_cast<std::size_t>(gth) * 4u;
+-        return S8tcU32x2{s8tc_load_u32(blk_row0 + off), s8tc_load_u32(blk_row1 + off)};
++        return S8tcU32x2{s8tc_iq4_selectors(s8tc_load_u32(blk_row0 + off)),
++                         s8tc_iq4_selectors(s8tc_load_u32(blk_row1 + off))};
+     } else {
 diff --git a/src/kernels/dense/dense.h b/src/kernels/dense/dense.h
 index 55e9085..77c9527 100644
 --- a/src/kernels/dense/dense.h
@@ -252,6 +272,34 @@ index 95b41c2..15054b4 100644
 -    SEPPIA_CHECK(m > 0 && m <= k_small_gemm_max_m && cols > 0 && (cols & 255) == 0,
 +    SEPPIA_CHECK(m > 0 && m <= small_gemm_limit() && cols > 0 && (cols & 255) == 0,
                   "dense::prepare_small_gemm_q8: invalid shape");
+diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
+index 6f9bd9a..55606e0 100644
+--- a/src/kernels/moe/decode_formats.cuh
++++ b/src/kernels/moe/decode_formats.cuh
+@@ -768,5 +768,6 @@ __device__ __forceinline__ void decode_s8tc_row_chunk32(const uint8_t* codes, in
+             const uint32_t lo =
+-                (k_fmt == ExpertFormat::iq4_xs) ? iq4_lo_to_s8x4(q4) : (q4 & 0x0F0F0F0Fu);
++                (k_fmt == ExpertFormat::iq4_xs) ? iq4nl_sel_to_s8x4(q4) : (q4 & 0x0F0F0F0Fu);
+             const uint32_t hi =
+-                (k_fmt == ExpertFormat::iq4_xs) ? iq4_hi_to_s8x4(q4) : ((q4 >> 4) & 0x0F0F0F0Fu);
++                (k_fmt == ExpertFormat::iq4_xs) ? iq4nl_sel_to_s8x4(q4 >> 16)
++                                                : ((q4 >> 4) & 0x0F0F0F0Fu);
+             unpack4(lo, out_bf16x2 + 2 * gth);
+diff --git a/src/kernels/moe/s8tc_device.cuh b/src/kernels/moe/s8tc_device.cuh
+index 02a055a..d829ccc 100644
+--- a/src/kernels/moe/s8tc_device.cuh
++++ b/src/kernels/moe/s8tc_device.cuh
+@@ -365,6 +365,6 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
+     if constexpr (k_fmt == ExpertFormat::iq4_xs) {
+-        a_op[0] = iq4_lo_to_s8x4(qx);
+-        a_op[1] = iq4_lo_to_s8x4(qy);
+-        a_op[2] = iq4_hi_to_s8x4(qx);
+-        a_op[3] = iq4_hi_to_s8x4(qy);
++        a_op[0] = iq4nl_sel_to_s8x4(qx);
++        a_op[1] = iq4nl_sel_to_s8x4(qy);
++        a_op[2] = iq4nl_sel_to_s8x4(qx >> 16);
++        a_op[3] = iq4nl_sel_to_s8x4(qy >> 16);
+     } else {
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
 index 67e2402..caa76f0 100644
 --- a/src/kernels/moe/s8tc_up.cu
@@ -349,6 +397,21 @@ index 67e2402..caa76f0 100644
 +            }
 +        }
          if (skip_fuse_wl) {
+diff --git a/src/kernels/moe/wgemm_q8_formats.cuh b/src/kernels/moe/wgemm_q8_formats.cuh
+index 1462abb..683ef13 100644
+--- a/src/kernels/moe/wgemm_q8_formats.cuh
++++ b/src/kernels/moe/wgemm_q8_formats.cuh
+@@ -369,6 +369,6 @@ __device__ __forceinline__ void decode_w_half_q8(const unsigned char* ws, int wa
+             if constexpr (k_fmt == ExpertFormat::iq4_xs) {
+-                b0[0] = iq4_lo_to_s8x4(w0);
+-                b1[0] = iq4_hi_to_s8x4(w0);
+-                b0[1] = iq4_lo_to_s8x4(w1);
+-                b1[1] = iq4_hi_to_s8x4(w1);
++                b0[0] = iq4nl_sel_to_s8x4(w0);
++                b1[0] = iq4nl_sel_to_s8x4(w0 >> 16);
++                b0[1] = iq4nl_sel_to_s8x4(w1);
++                b1[1] = iq4nl_sel_to_s8x4(w1 >> 16);
+             } else {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
 index 4303110..15e997a 100644
 --- a/src/models/common/dflash2.cpp
@@ -894,3 +957,18 @@ index 7c8fbaf..98f73d9 100644
          test_tier_index_longest_prefix_isolation_and_tsan_hammer();
 +        test_sealed_prompt_logits();
          test_checkpoint_lifecycle_all_kv_formats();
+diff --git a/tests/cpu/weights_policy.cpp b/tests/cpu/weights_policy.cpp
+index a05a714..7b03b0d 100644
+--- a/tests/cpu/weights_policy.cpp
++++ b/tests/cpu/weights_policy.cpp
+@@ -345,5 +345,7 @@ int main() {
+                                         const uint32_t got = hi ? lp.y : lp.x;
+-                                        uint32_t exp = 0;
+-                                        std::memcpy(&exp, o_blk + 8 + sub * 16 + gth * 4, 4);
+-                                        SEPPIA_TEST_EQ(got, exp);
++                                        for (int i = 0; i < 4; ++i) {
++                                            const uint32_t v = o_blk[8 + sub * 16 + gth * 4 + i];
++                                            SEPPIA_TEST_EQ((got >> (4 * i)) & 15u, v & 15u);
++                                            SEPPIA_TEST_EQ((got >> (16 + 4 * i)) & 15u, v >> 4);
++                                        }
+                                     }
