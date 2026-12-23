@@ -1173,7 +1173,7 @@ index 1e41820..558c51f 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00..4064ac4 100644
+index c5aea00..614d325 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
 @@ -2,6 +2,7 @@
@@ -1193,9 +1193,9 @@ index c5aea00..4064ac4 100644
 +#pragma unroll 1
 +                for (int sb = 0; sb < n_sb; ++sb) {
 +                    const int base = start_chunk * n_blks + sb * 8;
-+                    const uint32_t lo = pdl_ro_u32(inter_qs + base * 8 + lane);
-+                    const uint32_t hi = pdl_ro_u32(inter_qs + base * 8 + lane + 32);
-+                    const float scale = pdl_ro_f32x2(inter_ds + base + (lane & 7)).x;
++                    const uint32_t lo = pdl_load_gpu_relaxed_u32(inter_qs + base * 8 + lane);
++                    const uint32_t hi = pdl_load_gpu_relaxed_u32(inter_qs + base * 8 + lane + 32);
++                    const float scale = pdl_load_gpu_relaxed_f32x2(inter_ds + base + (lane & 7)).x;
 +                    auto load_b = [&](int, int blk, uint32_t& b0, uint32_t& b1) {
 +                        const int src = (blk & 3) * 8 + gth;
 +                        const uint32_t word = (blk & 4) ? hi : lo;
