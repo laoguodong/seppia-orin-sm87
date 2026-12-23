@@ -1723,3 +1723,26 @@ index 0ab6818..6aea15a 100644
                                      }
                                  }
                              }
+diff --git a/src/core/os/direct_io.cpp b/src/core/os/direct_io.cpp
+index bfac04b..051bcb4 100644
+--- a/src/core/os/direct_io.cpp
++++ b/src/core/os/direct_io.cpp
+@@ -82,6 +82,9 @@ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
+ }
+ #elif defined(__linux__) && defined(O_DIRECT) && defined(__NR_io_uring_setup) && \
+     defined(__NR_io_uring_enter)
++// IORING_OP_READ (opcode 22) was added in Linux 5.6. Keep the UAPI value
++// explicit so this source also builds against older distro headers (e.g. Ubuntu 20.04).
++inline constexpr uint8_t k_uring_op_read = 22;
+ std::atomic<bool> g_uring_disabled{false};
+ 
+ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
+@@ -235,7 +238,7 @@ struct DirectUring {
+             const uint32_t idx = tail & sq_mask;
+             struct io_uring_sqe& sqe = sqes[idx];
+             std::memset(&sqe, 0, sizeof(sqe));
+-            sqe.opcode = IORING_OP_READ;
++            sqe.opcode = k_uring_op_read;
+             sqe.fd = fd;
+             sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
+             sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
