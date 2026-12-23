@@ -1173,10 +1173,18 @@ index 1e41820..558c51f 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00..2fdeb5f 100644
+index c5aea00..4064ac4 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
-@@ -75,6 +75,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
+@@ -2,6 +2,7 @@
+ #include "core/cuda_check.h"
+ #include "core/math.h"
+ #include "kernels/common/format_predicates.h"
++#include "kernels/common/pdl.cuh"
+ #include "kernels/moe/s8tc_device.cuh"
+ 
+ #include <algorithm>
+@@ -75,6 +76,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
      const int t0 = 2 * gth;
      const int n_q = n_blks * 8;
      if constexpr (BT == 1) {
