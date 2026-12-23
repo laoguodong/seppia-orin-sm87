@@ -40,6 +40,18 @@ Use [the service example](../deploy/seppia-serve-quant-mind.service) with the [p
 
 The four candidate round medians were 71.95, 76.82, 78.33 and 76.18 tokens/s. All 12 cold/warm pairs matched and all 32 quality answers reproduced across the two processes. The candidate retained every baseline success. The two engine versions differed on 39 of 44 performance replies. The 7.16% improvement compares request medians. Warm replay time fell by 10.03%.
 
+#### Independent confirmation
+
+We repeated all four rounds with fresh processes and identical settings. For each version, all 108 responses matched their counterparts in the first run by prompt, reply hash, completion length and finish reason. This includes 44 performance requests and 64 quality requests. All four candidate quality checks scored 22/32, and all four controls scored 21/32.
+
+| Control / candidate | Median decode, tokens/s | Median warm replay, ms | Median long first token, s |
+|---|---:|---:|---:|
+| First run | 71.401 / 76.515 | 416.14 / 374.41 | 80.238 / 77.558 |
+| Second run | 71.462 / 76.504 | 415.57 / 374.11 | 80.212 / 77.625 |
+| Both runs | 71.462 / 76.504 | 415.92 / 374.33 | 80.233 / 77.580 |
+
+Across all 24 decode requests per version the median improved by 7.06%. Pooled throughput was 72.39 / 75.07 tokens/s. Neither run reached 100 tokens/s on this workload.
+
 #### Quant Mind short-input check
 
 We repeated the same 12 English and Chinese prompts with an independent v0.7 control. Both arms restored all 24 warm prompts and reproduced all 24 cold/warm and 24 cross-process outputs. The candidate improved the median but had slightly lower throughput when aggregating tokens and time across all cold requests.

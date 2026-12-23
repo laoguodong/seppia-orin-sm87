@@ -12,7 +12,7 @@ On a 32 GB Orin with Qwen4 35B A3B, two independent paired runs measured **72.67
 
 ## Optional Quant Mind DFlash2 profile
 
-The [Quant Mind Uncensored Agent profile](deploy/seppia-serve-quant-mind.service) reached **76.52 tokens/s** median single-request decode in four paired rounds, up 7.16% from 71.40 on v0.7. Warm replay fell from 416.14 to 374.41 ms. Two checks scored 22/32 each, retaining every previously correct answer. This profile uses the released v0.8.0-orin1 binary with [separate draft weights](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50). The target model is unchanged.
+The [Quant Mind Uncensored Agent profile](deploy/seppia-serve-quant-mind.service) reached **76.50 tokens/s** median single-request decode across two independent four-round runs, up 7.06% from 71.46 on v0.7. Warm replay fell from 415.92 to 374.33 ms. All 108 candidate replies reproduced across runs. Four checks scored 22/32 each, retaining every previously correct answer. This profile uses the released v0.8.0-orin1 binary with [separate draft weights](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50). The target model is unchanged.
 
 On 12 additional English and Chinese tasks, the median rose from 77.89 to 80.32 tokens/s while pooled throughput fell from 81.96 to 81.21 tokens/s. Only three tasks exceeded 100 tokens/s in both runs. See [the settings and workload breakdown](docs/BENCH_V080.md#quant-mind-uncensored-agent-profile). The release archive still contains the original profile.
 
