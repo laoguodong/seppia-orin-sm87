@@ -1,7 +1,7 @@
-source=https://github.com/laoguodong/seppia.git
-commit=aee8a5e096a60905b04a8b45b424621ada2ba3cf
-version=v0.8.0-orin2
-patch_sha256=76a598d38bd69a5c128e6ef70603464a9d7f8291f308593cc0b1dfadf5088323
+source=https://github.com/sfumato-ai/seppia.git
+commit=2db56b2d330acfe5388029bdbba344bc5858c920
+version=v0.8.3-orin1
+patch_sha256=083a796baad3da71c437e567975bb428e7a71b57b1ac2f1906a87b112e625ebf
 target=linux-aarch64-sm87
 container=nvidia/cuda:12.2.2-devel-ubuntu20.04
 license=BUSL-1.1

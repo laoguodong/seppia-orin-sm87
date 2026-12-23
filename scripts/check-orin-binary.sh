@@ -54,4 +54,31 @@ max_glibc=${glibc##*$'\n'}
 [[ $(printf '%s\n' "$max_glibc" GLIBC_2.31 | sort -V | tail -n 1) == GLIBC_2.31 ]] ||
     fail "Binary requires $max_glibc, above GLIBC_2.31"
 
-printf 'Gate OK: AArch64, 0 PTX, %s sm_87 cubins, max %s, 0 GLIBCXX\n' "$cubins" "$max_glibc"
+res=$("$cuobjdump" --dump-resource-usage -- "$binary" 2>/dev/null || true)
+local_spills=0
+if [[ -n $res ]]; then
+    spill_report=$(awk '
+        /^[[:space:]]*Function[[:space:]]+[^[:space:]:]+:/ {
+            fn = $2; sub(/:$/, "", fn); next
+        }
+        /REG:[0-9]+/ {
+            reg = stack = smem = lmem = 0
+            if (match($0, /REG:[0-9]+/)) reg = substr($0, RSTART + 4, RLENGTH - 4) + 0
+            if (match($0, /STACK:[0-9]+/)) stack = substr($0, RSTART + 6, RLENGTH - 6) + 0
+            if (match($0, /SHARED:[0-9]+/)) smem = substr($0, RSTART + 7, RLENGTH - 7) + 0
+            if (match($0, /LOCAL:[0-9]+/)) lmem = substr($0, RSTART + 6, RLENGTH - 6) + 0
+            if (lmem > 0) {
+                printf "  LOCAL=%d STACK=%d REG=%d %s\n", lmem, stack, reg, fn
+            }
+        }
+    ' <<< "$res")
+    if [[ -n $spill_report ]]; then
+        local_spills=$(wc -l <<< "$spill_report" | tr -d '[:space:]')
+        printf 'WARN: %s sm_87 kernel(s) with non-zero LOCAL memory (possible register spill):\n%s\n'             "$local_spills" "$spill_report" >&2
+        if [[ ${SEPPIA_FAIL_ON_LOCAL_SPILL:-0} == 1 ]]; then
+            fail "Strict spill gate failed: $local_spills kernel(s) with LOCAL > 0"
+        fi
+    fi
+fi
+
+printf 'Gate OK: AArch64, 0 PTX, %s sm_87 cubins, max %s, 0 GLIBCXX, %s local-spill kernels\n'     "$cubins" "$max_glibc" "$local_spills"

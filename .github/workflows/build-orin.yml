@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional tag name (e.g. v0.7.0-orin3) to publish a GitHub Release"
+        description: "Optional tag name (e.g. v0.8.3-orin1) to publish a GitHub Release"
         required: false
         default: ""
       artifact_run_id:
@@ -33,12 +33,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Apply pinned patch and test host PLE hashes
+      - name: Apply pinned patch and run host KV pool & script checks
         run: |
+          bash -n scripts/*.sh
+          python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/bench-scenarios.py').read_text())"
           bash scripts/prepare-seppia.sh seppia-src
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/src \
-            -x c++ tests/ple_hash_test.cpp -o "$RUNNER_TEMP/ple_hash_test"
-          "$RUNNER_TEMP/ple_hash_test"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/include -I seppia-src/src -I seppia-src/tests/common \
+            seppia-src/src/engine/kv_pool.cpp \
+            seppia-src/src/engine/kv_pool_tier.cpp \
+            seppia-src/src/engine/kv_pool_vmm.cpp \
+            seppia-src/src/engine/kv_hash.cpp \
+            seppia-src/src/engine/plan.cpp \
+            seppia-src/tests/cpu/models/kv_pool.cpp \
+            -o "$RUNNER_TEMP/test_models_kv_pool"
+          "$RUNNER_TEMP/test_models_kv_pool"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I seppia-src/include -I seppia-src/src -I seppia-src/tests/common \
+            seppia-src/src/weights/policy.cpp \
+            seppia-src/src/weights/repack_moe.cpp \
+            seppia-src/tests/cpu/weights/policy.cpp \
+            -pthread -o "$RUNNER_TEMP/test_weights_policy"
+          "$RUNNER_TEMP/test_weights_policy"
 
   build-orin-sm87:
     needs: preflight
@@ -51,7 +65,7 @@ jobs:
       - name: Checkout seppia-orin-sm87
         uses: actions/checkout@v4
 
-      - name: Prepare pinned v0.8 source
+      - name: Prepare pinned v0.8.3 source
         run: bash scripts/prepare-seppia.sh seppia-src
 
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
@@ -78,7 +92,10 @@ jobs:
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
                 -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia test_dflash2_kernels -j2
+              cmake --build --preset orin --target seppia test_dflash2_kernels test_models_kv_pool test_weights_policy test_models_qwen4_ple -j2
+              ./build/orin/test_models_kv_pool
+              ./build/orin/test_weights_policy
+              ./build/orin/test_models_qwen4_ple
               strip --strip-unneeded build/orin/seppia
               bash /work/scripts/check-orin-binary.sh build/orin/seppia
               cp build/orin/seppia /work/out/seppia

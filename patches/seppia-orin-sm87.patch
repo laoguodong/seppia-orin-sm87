@@ -1,209 +1,744 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 321d6cd..1ae9ec6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
+ option(SEPPIA_BUILD_TESTS "Build Seppia test targets" ON)
+ option(SEPPIA_BUILD_CLI "Build Seppia CLI binary" ON)
+ option(SEPPIA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors on Seppia targets" OFF)
++option(SEPPIA_PORTABLE_RUNTIME "Statically link libstdc++/libgcc and the CUDA runtime" OFF)
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -36,6 +37,14 @@ if(SEPPIA_ENABLE_CUDA)
+   endif()
+ endif()
+ 
++set(SEPPIA_CUDART CUDA::cudart)
++if(SEPPIA_PORTABLE_RUNTIME)
++  set(SEPPIA_CUDART CUDA::cudart_static)
++  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++    add_link_options("$<$<LINK_LANGUAGE:CXX>:-static-libstdc++;-static-libgcc>")
++  endif()
++endif()
++
+ if(MSVC)
+   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/Zc:__cplusplus;/bigobj>")
+   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+@@ -203,7 +212,8 @@ seppia_static_library(seppia_core_host
+   src/core/url.cpp
+ )
+ seppia_link(seppia_core_host PUBLIC Threads::Threads)
+-seppia_link(seppia_core_host PRIVATE spdlog::spdlog nlohmann_json::nlohmann_json)
++seppia_link(seppia_core_host PUBLIC spdlog::spdlog)
++seppia_link(seppia_core_host PRIVATE nlohmann_json::nlohmann_json)
+ if(UNIX AND NOT APPLE)
+   seppia_link(seppia_core_host PRIVATE ${CMAKE_DL_LIBS})
+ endif()
+@@ -469,7 +479,7 @@ if(SEPPIA_ENABLE_CUDA)
+     src/core/uploader.cpp
+     src/core/vmm.cpp
+   )
+-  seppia_link(seppia_core_cuda PUBLIC seppia_core_host CUDA::cudart)
++  seppia_link(seppia_core_cuda PUBLIC seppia_core_host ${SEPPIA_CUDART})
+   if(SEPPIA_HAS_SM120A_ENABLED)
+     set(_seppia_120_defs SEPPIA_HAS_SM120A=1)
+     if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.9")
+@@ -1210,7 +1220,7 @@ if(SEPPIA_BUILD_TESTS)
+   if(SEPPIA_ENABLE_CUDA)
+     if(NOT WIN32)
+       add_executable(vram_balloon tools/vram_balloon.cu)
+-      target_link_libraries(vram_balloon PRIVATE CUDA::cudart)
++      target_link_libraries(vram_balloon PRIVATE ${SEPPIA_CUDART})
+       seppia_apply_warnings(vram_balloon)
+     endif()
+ 
+diff --git a/CMakePresets.json b/CMakePresets.json
+index 2258437..9316fdc 100644
+--- a/CMakePresets.json
++++ b/CMakePresets.json
+@@ -75,6 +75,17 @@
+         "CMAKE_CUDA_ARCHITECTURES": "121"
+       }
+     },
++    {
++      "name": "orin",
++      "inherits": "dev",
++      "displayName": "Jetson/DRIVE Orin (sm_87 SASS only, portable runtime, CLI only)",
++      "binaryDir": "${sourceDir}/build/orin",
++      "cacheVariables": {
++        "CMAKE_CUDA_ARCHITECTURES": "87-real",
++        "SEPPIA_PORTABLE_RUNTIME": "ON",
++        "SEPPIA_BUILD_TESTS": "OFF"
++      }
++    },
+     {
+       "name": "release",
+       "inherits": "dev",
+@@ -140,6 +151,10 @@
+       "name": "sm121",
+       "configurePreset": "sm121"
+     },
++    {
++      "name": "orin",
++      "configurePreset": "orin"
++    },
+     {
+       "name": "release",
+       "configurePreset": "release"
+diff --git a/src/cli/doctor.h b/src/cli/doctor.h
+index e538e6d..5341a71 100644
+--- a/src/cli/doctor.h
++++ b/src/cli/doctor.h
+@@ -10,7 +10,17 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#if __has_include(<format>)
+ #include <format>
++namespace seppia::cli {
++namespace fmt_compat = std;
++}
++#else
++#include <spdlog/fmt/fmt.h>
++namespace seppia::cli {
++namespace fmt_compat = fmt;
++}
++#endif
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -129,7 +139,7 @@ struct DoctorReport {
+ namespace detail {
+ 
+ inline std::string fmt_gb_u64(std::uint64_t bytes) {
+-    return std::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
++    return fmt_compat::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+ }
+ 
+ inline nlohmann::ordered_json gpu_report_json(const DoctorReport& r) {
+@@ -224,44 +234,44 @@ inline nlohmann::ordered_json history_report_json(const DoctorHistoryReport& h)
+ 
+ inline std::string format_build_value(const DoctorReport& r, std::string_view sep) {
+     const std::string cuda_str =
+-        r.build.cuda_toolkit.empty() ? std::string("CUDA unknown") : std::format("CUDA {}", r.build.cuda_toolkit);
++        r.build.cuda_toolkit.empty() ? std::string("CUDA unknown") : fmt_compat::format("CUDA {}", r.build.cuda_toolkit);
+     const bool l2_on = r.build.l2_hints && (!r.cuda_ok || r.has_l2_evict_first);
+     std::string l2_reason = !r.build.l2_hints ? r.build.l2_hints_reason : r.l2_evict_first_reason;
+     if (l2_reason.empty()) l2_reason = "needs CUDA 13.4+ toolkit";
+-    std::string out = std::format("{}{}{}", cuda_str, sep,
+-                                  l2_on ? std::string("l2_hints=on") : std::format("l2_hints=off ({})", l2_reason));
++    std::string out = fmt_compat::format("{}{}{}", cuda_str, sep,
++                                  l2_on ? std::string("l2_hints=on") : fmt_compat::format("l2_hints=off ({})", l2_reason));
+     const std::string drv = gpu::format_cuda_version(r.driver_version);
+     const std::string rt = gpu::format_cuda_version(r.runtime_version);
+-    if (!drv.empty()) out += std::format("{}driver {}", sep, drv);
+-    if (!rt.empty() && rt != r.build.cuda_toolkit) out += std::format("{}runtime {}", sep, rt);
+-    if (r.has_sm120a_build || r.has_sm120a) out += std::format("{}sm120a", sep);
+-    if (r.cuda_ok && r.has_pdl) out += std::format("{}pdl", sep);
++    if (!drv.empty()) out += fmt_compat::format("{}driver {}", sep, drv);
++    if (!rt.empty() && rt != r.build.cuda_toolkit) out += fmt_compat::format("{}runtime {}", sep, rt);
++    if (r.has_sm120a_build || r.has_sm120a) out += fmt_compat::format("{}sm120a", sep);
++    if (r.cuda_ok && r.has_pdl) out += fmt_compat::format("{}pdl", sep);
+     return out;
+ }
+ 
+ inline std::string format_model_value(const DoctorModelReport& m, std::string_view sep) {
+     const std::string path_str =
+         os::path_utf8(m.exists && !m.resolved_path.empty() ? m.resolved_path : m.requested_path);
+-    if (!m.exists) return std::format("{} (not found)", path_str);
++    if (!m.exists) return fmt_compat::format("{} (not found)", path_str);
+     if (!m.ok) {
+-        return std::format("{} (invalid: {})", path_str,
++        return fmt_compat::format("{} (invalid: {})", path_str,
+                            m.error.empty() ? std::string_view("unreadable") : std::string_view(m.error));
+     }
+     const std::string fam = m.family.empty() ? std::string("unknown") : m.family;
+-    std::string out = std::format("{} [{}{}{}]", path_str, fam, sep, m.is_gguf ? "gguf" : "safetensors");
+-    if (!m.is_gguf && !m.chat_template.empty()) out += std::format("{}template={}", sep, m.chat_template);
+-    if (m.has_mtp) out += std::format("{}mtp={}", sep, m.mtp);
+-    if (!m.dflash2_path.empty()) out += std::format("{}dflash2={}", sep, os::path_utf8(m.dflash2_path.filename()));
+-    if (!m.mmproj_path.empty()) out += std::format("{}mmproj={}", sep, os::path_utf8(m.mmproj_path.filename()));
+-    if (!m.ple_env.empty()) out += std::format("{}ple={}", sep, m.ple_env);
++    std::string out = fmt_compat::format("{} [{}{}{}]", path_str, fam, sep, m.is_gguf ? "gguf" : "safetensors");
++    if (!m.is_gguf && !m.chat_template.empty()) out += fmt_compat::format("{}template={}", sep, m.chat_template);
++    if (m.has_mtp) out += fmt_compat::format("{}mtp={}", sep, m.mtp);
++    if (!m.dflash2_path.empty()) out += fmt_compat::format("{}dflash2={}", sep, os::path_utf8(m.dflash2_path.filename()));
++    if (!m.mmproj_path.empty()) out += fmt_compat::format("{}mmproj={}", sep, os::path_utf8(m.mmproj_path.filename()));
++    if (!m.ple_env.empty()) out += fmt_compat::format("{}ple={}", sep, m.ple_env);
+     return out;
+ }
+ 
+ inline std::string format_cache_value(const DoctorCacheEntry& c, std::string_view sep) {
+-    std::string out = std::format("{}{}{}{}{} files ({})", os::path_utf8(c.dir), sep,
++    std::string out = fmt_compat::format("{}{}{}{}{} files ({})", os::path_utf8(c.dir), sep,
+                                   c.writable ? "writable" : "read-only", sep, c.files.size(),
+                                   fmt_gb_u64(c.total_bytes));
+-    if (c.free_bytes > 0) out += std::format("{}{} free", sep, fmt_gb_u64(c.free_bytes));
++    if (c.free_bytes > 0) out += fmt_compat::format("{}{} free", sep, fmt_gb_u64(c.free_bytes));
+     if (!c.files.empty()) {
+         out += " [";
+         const std::size_t show = std::min<std::size_t>(c.files.size(), 3);
+@@ -281,9 +291,9 @@ inline std::string format_history_value(const DoctorHistoryReport& h, std::strin
+         if (h.has_opencode_db && !h.sqlite_ok) tags += ", no libsqlite3";
+         oc += " (" + tags + ")";
+     }
+-    std::string out = std::format("opencode={}{}claude={}", oc, sep, h.has_claude ? "ok" : "none");
++    std::string out = fmt_compat::format("opencode={}{}claude={}", oc, sep, h.has_claude ? "ok" : "none");
+     if (!h.suffix_corpus_env.empty()) {
+-        out += std::format("{}corpus_env={} ({})", sep, os::path_utf8(h.suffix_corpus_env),
++        out += fmt_compat::format("{}corpus_env={} ({})", sep, os::path_utf8(h.suffix_corpus_env),
+                            h.has_suffix_corpus_env ? "ok" : "missing");
+     }
+     return out;
+@@ -313,32 +323,32 @@ inline nlohmann::ordered_json to_json(const DoctorReport& r) {
+ inline std::string format_doctor_text(const DoctorReport& r, bool is_colour) {
+     namespace pal = palette;
+     const std::string_view sep = is_colour ? " \xc2\xb7 " : " | ";
+-    const std::string mark = is_colour ? std::format("  {}  ", pal::sfumato_mark) : std::string("  .:=#  ");
++    const std::string mark = is_colour ? fmt_compat::format("  {}  ", pal::sfumato_mark) : std::string("  .:=#  ");
+     auto row = [&](int idx, std::string_view label, const std::string& value) {
+         const std::string_view g = (idx < 4) ? std::string_view(mark) : std::string_view("        ");
+-        return is_colour ? std::format("{}{}{:<10}{}  {}{}{}\n", g, pal::smoke500, label, pal::reset,
++        return is_colour ? fmt_compat::format("{}{}{:<10}{}  {}{}{}\n", g, pal::smoke500, label, pal::reset,
+                                        pal::bone100, value, pal::reset)
+-                         : std::format("{}{:<10}  {}\n", g, label, value);
++                         : fmt_compat::format("{}{:<10}  {}\n", g, label, value);
+     };
+ 
+-    std::string out = is_colour ? std::format("{}{}sfumato \xc2\xb7 seppia doctor{}  {}v{}{}\n",
++    std::string out = is_colour ? fmt_compat::format("{}{}sfumato \xc2\xb7 seppia doctor{}  {}v{}{}\n",
+                                               mark, pal::bone_bold, pal::reset, pal::smoke400, r.version, pal::reset)
+-                                : std::format("{}sfumato - seppia doctor  v{}\n", mark, r.version);
++                                : fmt_compat::format("{}sfumato - seppia doctor  v{}\n", mark, r.version);
+     const std::string cc_tag =
+-        (r.has_sm120a && r.cc == 120) ? std::string("sm_120a") : std::format("sm_{}", r.cc);
++        (r.has_sm120a && r.cc == 120) ? std::string("sm_120a") : fmt_compat::format("sm_{}", r.cc);
+     const std::string bw_str = gpu::format_bandwidth(static_cast<std::size_t>(r.mem_bw_gbps));
+     const std::string gpu_val =
+-        r.cuda_ok ? std::format("{} ({}){}{} / {} free{}{}{}", r.gpu_name, cc_tag, sep,
++        r.cuda_ok ? fmt_compat::format("{} ({}){}{} / {} free{}{}{}", r.gpu_name, cc_tag, sep,
+                                 detail::fmt_gb_u64(r.vram_free_bytes), detail::fmt_gb_u64(r.vram_total_bytes),
+                                 sep, r.support_status,
+-                                bw_str.empty() ? std::string{} : std::format("{}{}", sep, bw_str))
++                                bw_str.empty() ? std::string{} : fmt_compat::format("{}{}", sep, bw_str))
+                   : (r.gpu_error.empty() ? std::string("not detected (CUDA device unavailable)")
+-                                         : std::format("not detected ({})", r.gpu_error));
++                                         : fmt_compat::format("not detected ({})", r.gpu_error));
+     out += row(1, "gpu", gpu_val);
+     out += row(2, "build", detail::format_build_value(r, sep));
+     out += row(3, "host",
+                r.ram_total_bytes > 0
+-                   ? std::format("{} / {} free RAM", detail::fmt_gb_u64(r.ram_avail_bytes),
++                   ? fmt_compat::format("{} / {} free RAM", detail::fmt_gb_u64(r.ram_avail_bytes),
+                                  detail::fmt_gb_u64(r.ram_total_bytes))
+                    : std::string("unknown"));
+ 
+diff --git a/src/core/perf.cpp b/src/core/perf.cpp
+index 1b89b1d..0977c2b 100644
+--- a/src/core/perf.cpp
++++ b/src/core/perf.cpp
+@@ -5,7 +5,17 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdio>
++#if __has_include(<format>)
+ #include <format>
++namespace seppia::perf {
++namespace fmt_compat = std;
++}
++#else
++#include <spdlog/fmt/fmt.h>
++namespace seppia::perf {
++namespace fmt_compat = fmt;
++}
++#endif
+ #include <mutex>
+ #include <stdexcept>
+ #include <string>
+@@ -41,10 +51,10 @@ std::string format_scoped_graph(bool seen, int replays, bool is_off,
+     if (!seen) return fallback ? fallback->format() : std::string("N/A");
+     const std::string& r = reason.empty() ? std::string("unknown") : reason;
+     if (replays > 0) {
+-        if (is_off) return std::format("ON(replays={},partial={})", replays, r);
+-        return std::format("ON(replays={})", replays);
++        if (is_off) return fmt_compat::format("ON(replays={},partial={})", replays, r);
++        return fmt_compat::format("ON(replays={})", replays);
+     }
+-    if (is_off) return std::format("OFF({})", r);
++    if (is_off) return fmt_compat::format("OFF({})", r);
+     return "ON";
+ }
+ 
+@@ -112,7 +122,7 @@ std::string format_summary_line(const Summary& s, std::string_view decode_str,
+     const double total_s = s.prefill_s + s.decode_s;
+     const int safe_prompt = std::max(0, s.prompt_tokens);
+     const int safe_reused = std::clamp(s.reused_tokens, 0, safe_prompt);
+-    std::string line = std::format(
++    std::string line = fmt_compat::format(
+         "[seppia:perf] decode_graph={} spec_graph={} mega_graph={} wide_suffix={} batch_tree={} "
+         "l2_hints={} l2_persist={} prefill_gemm_pin={} sliding_l2_split={} moe_mma={} kv_format={} "
+         "reuse={} reused={} prefilled={} generated={} accept={:.2f}/rnd prefill={:.3f}s "
+@@ -122,12 +132,12 @@ std::string format_summary_line(const Summary& s, std::string_view decode_str,
+         s.reuse_mode, safe_reused, safe_prompt - safe_reused, s.generated_tokens, accept,
+         s.prefill_s, s.decode_s, s.ttft_s, total_s);
+     if (s.vram_total_bytes > 0) {
+-        line += std::format(" vram={:.2f}/{:.2f}GiB",
++        line += fmt_compat::format(" vram={:.2f}/{:.2f}GiB",
+                             static_cast<double>(s.vram_used_bytes) / k_gib_bytes,
+                             static_cast<double>(s.vram_total_bytes) / k_gib_bytes);
+     }
+     if (s.has_spill) {
+-        line += std::format(" spill_mode={} spill_hit={:.1f}% cpu_misses={} promotions={} m_cross={}",
++        line += fmt_compat::format(" spill_mode={} spill_hit={:.1f}% cpu_misses={} promotions={} m_cross={}",
+                             s.spill_mode, s.spill_hit_pct, s.spill_cpu_misses, s.spill_promotions,
+                             s.spill_crossover_tokens);
+     }
+@@ -252,7 +262,7 @@ void Gate::hit(bool active, std::string_view off_reason, bool is_warn) {
+ std::string Gate::format() const {
+     if (!seen.load(std::memory_order_acquire)) return "N/A";
+     if (!off.load(std::memory_order_acquire)) return "ON";
+-    return std::format("OFF({})", reason_str());
++    return fmt_compat::format("OFF({})", reason_str());
+ }
+ 
+ void GraphStats::record_capture() noexcept {
+@@ -311,10 +321,10 @@ std::string GraphStats::format() const {
+     const int reps = replays.load(std::memory_order_relaxed);
+     const bool is_off = off.load(std::memory_order_acquire);
+     if (reps > 0) {
+-        if (is_off) return std::format("ON(replays={},partial={})", reps, reason_str());
+-        return std::format("ON(replays={})", reps);
++        if (is_off) return fmt_compat::format("ON(replays={},partial={})", reps, reason_str());
++        return fmt_compat::format("ON(replays={})", reps);
+     }
+-    if (is_off) return std::format("OFF({})", reason_str());
++    if (is_off) return fmt_compat::format("OFF({})", reason_str());
+     return "ON";
+ }
+ 
+@@ -519,7 +529,7 @@ std::string State::format_warnings() const {
+     };
+     for (const auto& [name, g] : gates) {
+         if (g->warn_off.load(std::memory_order_acquire)) {
+-            add_warn(std::format("{}=OFF({})", name, g->reason_str()));
++            add_warn(fmt_compat::format("{}=OFF({})", name, g->reason_str()));
+         }
+     }
+     {
+@@ -533,7 +543,7 @@ std::string State::format_warnings() const {
+                   [](const auto* a, const auto* b) { return a->first < b->first; });
+         for (const auto* kv : entries) {
+             const NoteEntry& info = kv->second;
+-            add_warn(std::format("{}(x{}: {})", kv->first, info.count,
++            add_warn(fmt_compat::format("{}(x{}: {})", kv->first, info.count,
+                                  info.reason.empty() ? std::string_view("fallback")
+                                                      : std::string_view(info.reason)));
+         }
+@@ -575,12 +585,12 @@ std::string format_warnings(const RequestScope& scope) {
+         warns += item;
+     };
+     if (scope.decode_warn_off) {
+-        add_warn(std::format("decode_graph=OFF({})",
++        add_warn(fmt_compat::format("decode_graph=OFF({})",
+                              scope.decode_off_reason.empty() ? std::string("unknown")
+                                                              : scope.decode_off_reason));
+     }
+     if (scope.spec_warn_off) {
+-        add_warn(std::format("spec_graph=OFF({})",
++        add_warn(fmt_compat::format("spec_graph=OFF({})",
+                              scope.spec_off_reason.empty() ? std::string("unknown")
+                                                            : scope.spec_off_reason));
+     }
+@@ -591,7 +601,7 @@ std::string format_warnings(const RequestScope& scope) {
+     };
+     for (const auto& [name, sg] : scoped_graphs) {
+         if (sg->warn_off) {
+-            add_warn(std::format("{}=OFF({})", name,
++            add_warn(fmt_compat::format("{}=OFF({})", name,
+                                  sg->off_reason.empty() ? std::string("unknown") : sg->off_reason));
+         }
+     }
+@@ -605,7 +615,7 @@ std::string format_warnings(const RequestScope& scope) {
+         };
+         for (const auto& [name, g] : gates) {
+             if (g->warn_off.load(std::memory_order_acquire)) {
+-                add_warn(std::format("{}=OFF({})", name, g->reason_str()));
++                add_warn(fmt_compat::format("{}=OFF({})", name, g->reason_str()));
+             }
+         }
+     }
+@@ -621,20 +631,20 @@ std::string format_warnings(const RequestScope& scope) {
+                   [](const auto* a, const auto* b) { return a->first < b->first; });
+         for (const auto* kv : entries) {
+             const NoteEntry& info = kv->second;
+-            add_warn(std::format("{}(x{}: {})", kv->first, info.count,
++            add_warn(fmt_compat::format("{}(x{}: {})", kv->first, info.count,
+                                  info.reason.empty() ? std::string_view("fallback")
+                                                      : std::string_view(info.reason)));
+         }
+     }
+     for (int i = 0; i < scope.note_count; ++i) {
+         const NoteEntry& e = scope.notes[static_cast<std::size_t>(i)];
+-        add_warn(std::format("{}(x{}: {})", e.tag, e.count,
++        add_warn(fmt_compat::format("{}(x{}: {})", e.tag, e.count,
+                              e.reason.empty() ? std::string_view("fallback")
+                                               : std::string_view(e.reason)));
+     }
+     const int total_dropped = scope.dropped_notes + scope.dropped_counted_notes;
+     if (total_dropped > 0) {
+-        add_warn(std::format("notes_dropped(x{})", total_dropped));
++        add_warn(fmt_compat::format("notes_dropped(x{})", total_dropped));
+     }
+     return warns;
+ }
 diff --git a/src/engine/kv_pool.cpp b/src/engine/kv_pool.cpp
-index 950869d..ba470cf 100644
+index 233a689..00d1a6f 100644
 --- a/src/engine/kv_pool.cpp
 +++ b/src/engine/kv_pool.cpp
-@@ -206,6 +206,13 @@ int32_t KvPool::match_edge_pages_locked(const RadixNode& child, int32_t tok_off,
-         const int32_t* rhs = tokens.data() + tok_off + cfg_.page_tokens;
--        if (std::memcmp(lhs, rhs, static_cast<std::size_t>(rem_tokens) * sizeof(int32_t)) == 0) {
--            return edge_limit;
-+        constexpr int32_t k_block = 1024;
-+        int32_t off = 0;
-+        while (rem_tokens - off >= k_block) {
-+            int32_t delta = 0;
-+            for (int32_t i = 0; i < k_block; ++i) {
-+                delta |= lhs[off + i] ^ rhs[off + i];
-+            }
-+            if (delta != 0) break;
-+            off += k_block;
-         }
--        const auto [m_lhs, m_rhs] = std::mismatch(lhs, lhs + rem_tokens, rhs);
-+        const auto [m_lhs, m_rhs] = std::mismatch(lhs + off, lhs + rem_tokens, rhs + off);
-         return 1 + static_cast<int32_t>(m_lhs - lhs) / cfg_.page_tokens;
-@@ -525,3 +532,4 @@ void KvPool::rebuild_free_heap_locked() {
+@@ -714,7 +714,8 @@ void KvPool::rebuild_free_heap_locked() {
+ }
+ 
  KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
 -                                   std::span<const tier::ImageDigest> images, uint64_t tenant_ns) {
 +                                   std::span<const tier::ImageDigest> images, uint64_t tenant_ns,
 +                                   bool allow_full_prompt) {
      std::lock_guard lock(mu_);
-@@ -583,2 +591,3 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+     ++prefix_queries_;
+     prefix_query_tokens_ += static_cast<uint64_t>(prompt.size());
+@@ -772,16 +773,20 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+         cur = child_id;
+         cur_hash = child.page_chain_hashes.back();
      }
 +    int32_t best_tokens = best_pages * cfg_.page_tokens;
      if (kv::is_sealed(cfg_.kv_format) && cfg_.checkpoint_slots > 0) {
-@@ -588,5 +597,7 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+         for (int32_t c = 0; c < cfg_.checkpoint_slots; ++c) {
+             const SealCheckpoint& ckpt = seal_checkpoints_[static_cast<std::size_t>(c)];
+             if (!ckpt.is_alive || ckpt.tenant_ns != eff_tenant) continue;
              const int32_t ckpt_tokens = static_cast<int32_t>(ckpt.tokens.size());
 -            const int32_t ckpt_pages = ckpt_tokens / cfg_.page_tokens;
--            if (ckpt_tokens > max_match_tokens || ckpt_pages <= best_pages) continue;
++            const bool exact_logits_hit =
++                allow_full_prompt && ckpt.has_logits && ckpt.tokens.size() == prompt.size();
++            const int32_t limit = exact_logits_hit ? ckpt_tokens : max_match_tokens;
+             const bool beats_best =
+-                (ckpt_pages > best_pages) || (ckpt_pages == best_pages && best_ckpt_slot < 0);
+-            if (ckpt_tokens > max_match_tokens || !beats_best) continue;
 -            if ((ckpt_tokens % cfg_.min_prefix_align_tokens) != 0) continue;
-+            if (ckpt_tokens <= best_tokens || ckpt.tokens.size() > prompt.size()) continue;
-+            const bool private_tail = ckpt.has_logits && images.empty() &&
-+                                      cfg_.min_prefix_align_tokens == cfg_.page_tokens;
-+            if (ckpt.tokens.size() == prompt.size() && !(private_tail && allow_full_prompt)) continue;
-+            if (!private_tail && (ckpt_tokens % cfg_.min_prefix_align_tokens) != 0) continue;
++                (ckpt_tokens > best_tokens) || (ckpt_tokens == best_tokens && best_ckpt_slot < 0);
++            if (ckpt_tokens > limit || !beats_best) continue;
++            if (ckpt.tokens.size() == prompt.size() && !exact_logits_hit) continue;
++            if (!exact_logits_hit && (ckpt_tokens % cfg_.min_prefix_align_tokens) != 0) continue;
              if (ckpt.sealed_pages > 0 &&
-@@ -598,3 +609,3 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+                 (ckpt.sealed_node_id <= 0 ||
+                  !nodes_[static_cast<std::size_t>(ckpt.sealed_node_id)].is_alive)) {
+@@ -789,13 +794,13 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+             }
+             if (!std::equal(ckpt.tokens.begin(), ckpt.tokens.end(), prompt.begin())) continue;
              if (!images_match_prefix(ckpt_tokens, ckpt.images, images)) continue;
 -            best_pages = ckpt_pages;
 +            best_tokens = ckpt_tokens;
              best_ckpt_slot = c;
-@@ -604,3 +615,3 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+             best_seal_ckpt = c;
+             best_tier_id = 0;
+         }
      }
 -    if (best_pages <= 0) {
 +    if (best_tokens <= 0) {
          const auto [tier_pages, tier_id] =
-@@ -617,3 +628,3 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+             match_tier_prefix_locked(prompt, images, eff_tenant, max_match_pages);
+         if (tier_id != 0 && tier_pages > 0) {
+@@ -808,13 +813,13 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+ 
+     const auto [tier_pages, tier_id] =
          match_tier_prefix_locked(prompt, images, eff_tenant, max_match_pages);
 -    if (tier_id != 0 && tier_pages > best_pages) {
 +    if (tier_id != 0 && tier_pages * cfg_.page_tokens > best_tokens) {
          const int reused_tokens = tier_pages * cfg_.page_tokens;
-@@ -623,3 +634,3 @@ KvMatchResult KvPool::match_prefix(std::span<const int32_t> prompt,
+         prefix_hit_tokens_ += static_cast<uint64_t>(reused_tokens);
+         return KvMatchResult{reused_tokens, -1, tier_id, {}, {}};
+     }
  
 -    const int reused_tokens = best_pages * cfg_.page_tokens;
 +    const int reused_tokens = best_tokens;
      prefix_hit_tokens_ += static_cast<uint64_t>(reused_tokens);
-@@ -961,6 +972,8 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+     if (best_seal_ckpt >= 0) {
+         SealCheckpoint& ckpt = seal_checkpoints_[static_cast<std::size_t>(best_seal_ckpt)];
+@@ -1176,10 +1181,11 @@ void KvPool::clear_prompt_end_pin_locked(int32_t ckpt_slot) noexcept {
+ 
+ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
      int32_t slot_id, std::span<const int32_t> prefix_tokens,
--    std::span<const tier::ImageDigest> images, bool is_intermediate) {
-+    std::span<const tier::ImageDigest> images, bool is_intermediate, bool has_logits) {
+-    std::span<const tier::ImageDigest> images, bool is_intermediate, bool pin_as_prompt_end) {
++    std::span<const tier::ImageDigest> images, bool is_intermediate, bool pin_as_prompt_end,
++    bool has_logits) {
      const int32_t prefix_len = static_cast<int32_t>(prefix_tokens.size());
 -    if (prefix_len <= 0 || (prefix_len % cfg_.page_tokens) != 0) return {};
 -    const int32_t total_pages = prefix_len / cfg_.page_tokens;
-+    if (has_logits && (!images.empty() || is_intermediate ||
-+                       cfg_.min_prefix_align_tokens != cfg_.page_tokens)) return {};
-+    if (prefix_len <= 0 || (!has_logits && prefix_len % cfg_.page_tokens != 0)) return {};
++    if (prefix_len <= 0 || (!has_logits && (prefix_len % cfg_.page_tokens) != 0)) return {};
 +    const int32_t total_pages = math::ceil_div(prefix_len, cfg_.page_tokens);
      const ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
-@@ -1062,2 +1075,3 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+     if (static_cast<int32_t>(slot.pages.size()) < total_pages) return {};
+ 
+@@ -1209,7 +1215,9 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+         if (pin_as_prompt_end && !is_intermediate) {
+             slots_[static_cast<std::size_t>(slot_id)].prompt_end_ckpt_slot = c;
+         }
+-        return KvCheckpointResult{c, false, std::nullopt, {}, {}};
++        const bool upgrade_logits = has_logits && !existing.has_logits;
++        if (upgrade_logits) existing.has_logits = true;
++        return KvCheckpointResult{c, false, std::nullopt, {}, {}, upgrade_logits};
+     }
+ 
+     int32_t victim_ckpt = -1;
+@@ -1282,7 +1290,8 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+                                           victim.is_intermediate,
+                                           std::move(evicted_pages),
+                                           std::move(victim.tokens),
+-                                          std::move(victim.images)};
++                                          std::move(victim.images),
++                                          victim.has_logits};
+         for (int32_t pid : victim.tail_pages) {
+             PageSlot& ps = pages_[static_cast<std::size_t>(pid)];
+             ps.checkpoint_slot = -1;
+@@ -1300,6 +1309,8 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+     target = SealCheckpoint{};
+     target.is_alive = true;
      target.is_intermediate = is_intermediate;
 +    target.has_logits = has_logits;
++    res.needs_logits_save = has_logits;
      target.tenant_ns = slot.tenant_ns;
-@@ -1088,3 +1102,3 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
+     target.last_used_tick = ++lru_clock_;
+     target.sealed_node_id = sealed_node_id;
+@@ -1329,14 +1340,16 @@ KvCheckpointResult KvPool::attach_seal_checkpoint_locked(
+ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
+                                              std::span<const int32_t> prefix_tokens,
                                               std::span<const tier::ImageDigest> images,
--                                             bool is_intermediate) {
-+                                             bool is_intermediate, bool has_logits) {
+-                                             bool is_intermediate, bool pin_as_prompt_end) {
++                                             bool is_intermediate, bool pin_as_prompt_end,
++                                             bool has_logits) {
      std::lock_guard lock(mu_);
-@@ -1093,4 +1107,6 @@ KvCheckpointResult KvPool::attach_checkpoint(int32_t slot_id,
+     check_slot_active_locked(slot_id, "attach_checkpoint");
+     if (cfg_.isolation == tier::CacheIsolation::off || cfg_.checkpoint_slots == 0) return {};
      if (kv::is_sealed(cfg_.kv_format)) {
--        return attach_seal_checkpoint_locked(slot_id, prefix_tokens, images, is_intermediate);
-+        return attach_seal_checkpoint_locked(slot_id, prefix_tokens, images, is_intermediate,
-+                                             has_logits);
+         return attach_seal_checkpoint_locked(slot_id, prefix_tokens, images, is_intermediate,
+-                                             pin_as_prompt_end);
++                                             pin_as_prompt_end, has_logits);
      }
 +    if (has_logits) return {};
      const ActiveSlot& slot = slots_[static_cast<std::size_t>(slot_id)];
+     const int32_t target_id =
+         find_or_split_node_at_prefix_locked(prefix_tokens, images, slot.tenant_ns);
 diff --git a/src/engine/kv_pool.h b/src/engine/kv_pool.h
-index f2af4a9..b1404ff 100644
+index e6ce61b..44caf66 100644
 --- a/src/engine/kv_pool.h
 +++ b/src/engine/kv_pool.h
-@@ -142,3 +142,3 @@ class KvPool {
+@@ -70,6 +70,7 @@ struct KvEvictedCheckpoint {
+     std::vector<int32_t> page_ids;
+     std::vector<int32_t> tokens;
+     std::vector<tier::ImageDigest> image_digests;
++    bool has_logits = false;
+ };
+ 
+ struct KvCachedBranch {
+@@ -88,6 +89,7 @@ struct KvCheckpointResult {
+     std::optional<KvEvictedCheckpoint> evicted;
+     std::vector<int32_t> tail_src_pages;
+     std::vector<int32_t> tail_dst_pages;
++    bool needs_logits_save = false;
+ };
+ 
+ struct KvPreemptedSlot {
+@@ -143,7 +145,7 @@ class KvPool {
+ 
+     KvMatchResult match_prefix(std::span<const int32_t> prompt,
                                 std::span<const tier::ImageDigest> images = {},
 -                               uint64_t tenant_ns = 0);
 +                               uint64_t tenant_ns = 0, bool allow_full_prompt = false);
  
-@@ -165,3 +165,3 @@ class KvPool {
+     int32_t admit_slot(uint64_t request_id, const KvMatchResult& match, int initial_extra_pages,
+                        uint64_t tenant_ns = 0, int32_t preferred_slot_id = -1,
+@@ -170,7 +172,7 @@ class KvPool {
+     KvCheckpointResult attach_checkpoint(int32_t slot_id, std::span<const int32_t> prefix_tokens,
                                           std::span<const tier::ImageDigest> images = {},
--                                         bool is_intermediate = false);
-+                                         bool is_intermediate = false, bool has_logits = false);
+                                          bool is_intermediate = false,
+-                                         bool pin_as_prompt_end = false);
++                                         bool pin_as_prompt_end = false, bool has_logits = false);
  
-@@ -217,2 +217,3 @@ class KvPool {
+     void discard_checkpoint(int32_t checkpoint_slot);
+ 
+@@ -226,6 +228,7 @@ class KvPool {
+     struct SealCheckpoint {
+         bool is_alive = false;
          bool is_intermediate = false;
 +        bool has_logits = false;
          uint64_t tenant_ns = 0;
-@@ -302,3 +303,3 @@ class KvPool {
+         uint64_t last_used_tick = 0;
+         int32_t sealed_node_id = k_invalid_node;
+@@ -317,7 +320,7 @@ class KvPool {
+                                                      std::span<const int32_t> prefix_tokens,
                                                       std::span<const tier::ImageDigest> images,
--                                                     bool is_intermediate);
-+                                                     bool is_intermediate, bool has_logits);
+                                                      bool is_intermediate,
+-                                                     bool pin_as_prompt_end);
++                                                     bool pin_as_prompt_end, bool has_logits);
+     bool is_checkpoint_pinned_by_active_slot_locked(int32_t ckpt_slot) const noexcept;
+     void clear_prompt_end_pin_locked(int32_t ckpt_slot) noexcept;
      int32_t split_node_locked(int32_t node_id, int32_t split_pages);
 diff --git a/src/engine/kv_pool_tier.cpp b/src/engine/kv_pool_tier.cpp
-index 3dfa068..4ef90aa 100644
+index b391316..fad1322 100644
 --- a/src/engine/kv_pool_tier.cpp
 +++ b/src/engine/kv_pool_tier.cpp
-@@ -236,3 +236,3 @@ std::vector<KvCachedBranch> KvPool::recent_unparked_branches(int min_tokens,
+@@ -264,7 +264,7 @@ std::vector<KvCachedBranch> KvPool::recent_unparked_branches(int min_tokens,
+             const SealCheckpoint& ckpt = seal_checkpoints_[static_cast<std::size_t>(c)];
+             if (!ckpt.is_alive) continue;
              const int tok_count = static_cast<int>(ckpt.tokens.size());
 -            if (tok_count < floor_tokens) continue;
 +            if (tok_count < floor_tokens || tok_count % cfg_.page_tokens != 0) continue;
              const int32_t need_pages = tok_count / cfg_.page_tokens;
+             const auto [matched_pages, tier_id] =
+                 match_tier_prefix_locked(ckpt.tokens, ckpt.images, ckpt.tenant_ns, need_pages);
 diff --git a/src/engine/kv_pool_vmm.cpp b/src/engine/kv_pool_vmm.cpp
-index 9785729..de93d53 100644
+index 9791391..de4197b 100644
 --- a/src/engine/kv_pool_vmm.cpp
 +++ b/src/engine/kv_pool_vmm.cpp
-@@ -226,3 +226,4 @@ void KvPool::verify_nodes_locked() const {
+@@ -280,7 +280,8 @@ void KvPool::verify_nodes_locked() const {
+                              ckpt.sealed_node_id < static_cast<int32_t>(nodes_.size()) &&
+                              nodes_[static_cast<std::size_t>(ckpt.sealed_node_id)].is_alive),
                        "KvPool::verify_invariants: seal checkpoint sealed_node_id invalid");
 -        const int32_t expected_pages = static_cast<int32_t>(ckpt.tokens.size()) / cfg_.page_tokens;
 +        const int32_t expected_pages =
 +            math::ceil_div(static_cast<int32_t>(ckpt.tokens.size()), cfg_.page_tokens);
          require_logic(ckpt.sealed_pages + static_cast<int32_t>(ckpt.tail_pages.size()) ==
+                           expected_pages,
+                       "KvPool::verify_invariants: seal checkpoint page count mismatch");
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index 544d2ec..ab332b0 100644
+index e8c0289..29d15ae 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
-@@ -448,2 +448,4 @@ void Loop::try_admit_waiting() {
+@@ -733,6 +733,8 @@ void Loop::try_admit_waiting() {
+                 waiting_count_.store(static_cast<int>(waiting_.size()), std::memory_order_release);
+             }
          }
 +        if (active_.size() == 1 && active_.front()->is_prefilling &&
 +            active_.front()->first_logits_dev != nullptr) return;
      }
-@@ -459,3 +461,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+ }
+ 
+@@ -746,7 +748,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+     if (try_admit_idle_slot0(req, full_tokens)) return true;
+ 
      const int page_tokens = kv_pool_.config().page_tokens;
 -    KvMatchResult match = kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns);
 +    const bool allow_full = active_.empty() && req->images.empty() && req->committed_gen.empty() &&
-+                            runtime_.supports_prompt_logits();
++                            req->max_new_tokens > 0 && runtime_.supports_prompt_logits();
 +    KvMatchResult match =
 +        kv_pool_.match_prefix(full_tokens, req->image_digests, req->tenant_ns, allow_full);
      bool radix_tier_hit =
-@@ -537,2 +542,3 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
-     bool draft_prefix_restored = false;
+         match.page_ids.empty() && match.checkpoint_tail_pages.empty() && match.tier_store_id != 0;
+ 
+@@ -926,6 +931,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+ 
+     int start_pos = l1_reused;
+     tier::Location reuse_location = tier::Location::host_ram;
 +    const float* prompt_logits = nullptr;
-     try {
-@@ -569,2 +575,6 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
-             restore_checkpoint(slot_id, match);
-+            if (allow_full && start_pos == static_cast<int>(full_tokens.size())) {
-+                prompt_logits = runtime_.restore_prompt_logits(match.checkpoint_slot, slot_id);
-+                SEPPIA_CHECK(prompt_logits != nullptr, "missing checkpoint logits");
-+            }
-         } else if (start_pos == 0) {
-@@ -599,2 +609,3 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+     if (tier_hit.has_value()) {
+         tier::PrefixMatch active_hit = *tier_hit;
+         const std::vector<int32_t> restore_pids = kv_pool_.slot_pages(slot_id);
+@@ -1017,6 +1023,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+                                          match.checkpoint_tail_pages.size()),
+                 match.checkpoint_tail_pages);
+         }
++        if (allow_full && start_pos == static_cast<int>(full_tokens.size())) {
++            prompt_logits = runtime_.restore_prompt_logits(match.checkpoint_slot, slot_id);
++            SEPPIA_CHECK(prompt_logits != nullptr, "missing checkpoint logits");
++        }
+     } else if (start_pos == 0) {
+         fence_park_slot(models::SlotRef{slot_id, models::SlotKind::active});
+         runtime_.reset_slot(slot_id);
+@@ -1037,6 +1047,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+     ar->all_tokens = std::move(full_tokens);
+     ar->target_prefill_tokens = static_cast<int>(ar->all_tokens.size());
      ar->prefill_pos = start_pos;
 +    ar->first_logits_dev = prompt_logits;
      ar->seq_tokens = start_pos;
-@@ -674,6 +685,12 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+     ar->kv_synced_tokens = start_pos;
+     ar->is_prefilling = true;
+@@ -1191,18 +1202,24 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+     if (split_to_save == 0 && !active_req.req->prefill_notified &&
+         batch_spec_.branch_mode == models::BranchMode::checkpointed &&
          batch_spec_.checkpoint_slots > 0) {
--        const int aligned_end = (active_req.target_prefill_tokens / page_tokens) * page_tokens;
+-        const bool worth_implicit_split = (aligned_end >= min_ckpt_tokens);
 +        const bool save_full = runtime_.supports_prompt_logits() &&
 +                               active_req.req->images.empty() &&
-+                               active_req.req->image_digests.empty() &&
-+                               active_req.target_prefill_tokens > page_tokens;
-+        const int aligned_end = save_full
-+            ? active_req.target_prefill_tokens
-+            : (active_req.target_prefill_tokens / page_tokens) * page_tokens;
-         const bool worth_implicit_split =
--            (aligned_end >= min_ckpt_tokens) &&
--            ((aligned_end == active_req.target_prefill_tokens) || (aligned_end >= 512));
-+            save_full || ((aligned_end >= min_ckpt_tokens) &&
-+                          (aligned_end == active_req.target_prefill_tokens || aligned_end >= 512));
-         if (worth_implicit_split && aligned_end > active_req.prefill_pos &&
-@@ -742,4 +759,5 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
++                               active_req.req->committed_gen.empty() &&
++                               active_req.target_prefill_tokens > 0 &&
++                               active_req.target_prefill_tokens <= 4096;
++        const int target_end = save_full ? active_req.target_prefill_tokens : aligned_end;
++        const bool worth_implicit_split = save_full || (target_end >= min_ckpt_tokens);
+         const bool not_near_saved =
+-            active_req.highest_saved_split == 0 ||
+-            (aligned_end - active_req.highest_saved_split) > page_tokens;
+-        if (worth_implicit_split && aligned_end > active_req.prefill_pos && not_near_saved &&
+-            !splits_any_image(aligned_end)) {
++            save_full || active_req.highest_saved_split == 0 ||
++            (target_end - active_req.highest_saved_split) > page_tokens;
++        if (worth_implicit_split && target_end > active_req.prefill_pos && not_near_saved &&
++            !splits_any_image(target_end)) {
+             const int end_next = active_req.prefill_pos + std::min(chunk, remaining_tokens);
+-            if (aligned_end <= end_next) {
+-                if (aligned_end < end_next) chunk = aligned_end - active_req.prefill_pos;
+-                split_to_save = aligned_end;
++            if (target_end <= end_next) {
++                if (target_end < end_next) chunk = target_end - active_req.prefill_pos;
++                split_to_save = target_end;
+                 split_is_prompt_end =
+-                    (active_req.req->max_new_tokens > 0 && aligned_end >= k_min_prompt_end_pin_tokens);
++                    (active_req.req->max_new_tokens > 0 && target_end >= k_min_prompt_end_pin_tokens);
+             }
+         }
+     }
+@@ -1256,8 +1273,10 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+ 
+     if (split.split_to_save > 0 && batch_spec_.checkpoint_slots > 0) {
          if (kv::is_sealed(runtime_.kv_format())) {
 +            const int page_tokens = kv_pool_.config().page_tokens;
              const int tail_pages_max =
 -                math::ceil_div(kv::k_seal_eff_tail_tokens, kv_pool_.config().page_tokens);
-+                math::ceil_div(kv::k_seal_eff_tail_tokens + split.next_pos % page_tokens, page_tokens);
++                math::ceil_div(kv::k_seal_eff_tail_tokens + split.next_pos % page_tokens,
++                               page_tokens);
              const KvPoolStats ks = kv_pool_.stats();
-@@ -756,5 +774,9 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+             const int evictable_cached =
+                 std::max(0, ks.cached_unpinned_pages - ks.active_pinned_checkpoint_pages);
+@@ -1270,9 +1289,17 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+         }
+         const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
 +        const bool save_logits = split.is_final && result.last_logits_dev != nullptr &&
 +                                 active_req.req->images.empty() &&
-+                                 active_req.req->image_digests.empty() &&
++                                 active_req.req->committed_gen.empty() &&
 +                                 runtime_.supports_prompt_logits();
          const auto ck = kv_pool_.attach_checkpoint(
              active_req.slot_id, split_prefix, active_req.req->image_digests,
--            split.split_is_intermediate);
-+            split.split_is_intermediate, save_logits);
-         if (ck.evicted.has_value()) {
-@@ -780,2 +802,5 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
-                             models::SlotRef{active_req.slot_id, models::SlotKind::active});
-+                        if (save_logits) {
-+                            runtime_.save_prompt_logits(ck.checkpoint_slot, result.last_logits_dev);
-+                        }
-                         if (!ck.tail_dst_pages.empty()) {
-@@ -937,2 +962,8 @@ void Loop::step_prefill(ActiveReq& ar) {
+-            split.split_is_intermediate, split.split_is_prompt_end);
++            split.split_is_intermediate, split.split_is_prompt_end, save_logits);
++        if (ck.checkpoint_slot >= 0 && !ck.is_newly_attached && save_logits &&
++            ck.needs_logits_save && kv::is_sealed(runtime_.kv_format())) {
++            runtime_.save_prompt_logits(ck.checkpoint_slot, result.last_logits_dev);
++        }
+         if (ck.is_newly_attached) {
+             CheckpointSave save(kv_pool_, ck.checkpoint_slot);
+             if (ck.evicted.has_value()) {
+@@ -1293,6 +1320,9 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+             fence_park_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint});
+             runtime_.copy_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
+                                models::SlotRef{active_req.slot_id, models::SlotKind::active});
++            if (save_logits && kv::is_sealed(runtime_.kv_format())) {
++                runtime_.save_prompt_logits(ck.checkpoint_slot, result.last_logits_dev);
++            }
+             if (!ck.tail_dst_pages.empty()) {
+                 runtime_.copy_kv_pages(ck.tail_dst_pages, ck.tail_src_pages);
+             }
+@@ -1430,6 +1460,12 @@ void Loop::step_prefill(ActiveReq& ar) {
+         return;
+     }
  
 +    if (ar.first_logits_dev != nullptr && ar.prefill_pos == ar.target_prefill_tokens) {
 +        const SplitPlan hit{.next_pos = ar.prefill_pos, .is_final = true};
@@ -212,19 +747,27 @@ index 544d2ec..ab332b0 100644
 +    }
 +
      int decode_slots = 0;
+     for (const auto& a : active_) {
+         if (!a->is_prefilling) ++decode_slots;
 diff --git a/src/engine/loop_tier.cpp b/src/engine/loop_tier.cpp
-index c90e7f6..1e83e56 100644
+index 6aa7aaf..2a89d0d 100644
 --- a/src/engine/loop_tier.cpp
 +++ b/src/engine/loop_tier.cpp
-@@ -92,2 +92,3 @@ bool Loop::park_snapshot_to_tier(tier::Entry entry, std::span<const int32_t> pag
+@@ -129,6 +129,7 @@ bool Loop::park_snapshot_to_tier(tier::Entry entry, std::span<const int32_t> pag
+ }
+ 
  void Loop::park_evicted_checkpoint(const KvEvictedCheckpoint& evicted) {
-+    if (evicted.matched_tokens % kv_pool_.config().page_tokens != 0) return;
++    if (evicted.has_logits || evicted.matched_tokens % kv_pool_.config().page_tokens != 0) return;
      if (store_ == nullptr || cfg_.cache_isolation == tier::CacheIsolation::off) return;
+     if (evicted.checkpoint_slot < 0 || evicted.matched_tokens < cfg_.min_park_tokens) return;
+     if (evicted.page_ids.empty() || evicted.tokens.empty()) return;
 diff --git a/src/kernels/common/s8tc_moe_layout.h b/src/kernels/common/s8tc_moe_layout.h
 index 456a66e..b6f8bdc 100644
 --- a/src/kernels/common/s8tc_moe_layout.h
 +++ b/src/kernels/common/s8tc_moe_layout.h
-@@ -165,2 +165,9 @@ SEPPIA_S8TC_HD uint32_t s8tc_load_u32(const void* ptr) noexcept {
+@@ -163,6 +163,13 @@ SEPPIA_S8TC_HD uint32_t s8tc_load_u32(const void* ptr) noexcept {
+     return v;
+ }
  
 +SEPPIA_S8TC_HD uint32_t s8tc_iq4_selectors(uint32_t q) noexcept {
 +    const uint32_t paired =
@@ -234,49 +777,25 @@ index 456a66e..b6f8bdc 100644
 +}
 +
  template <ExpertFormat k_fmt>
-@@ -172,3 +179,4 @@ SEPPIA_S8TC_HD S8tcU32x2 s8tc_pack_ql(const uint8_t* blk_row0, const uint8_t* bl
+ SEPPIA_S8TC_HD S8tcU32x2 s8tc_pack_ql(const uint8_t* blk_row0, const uint8_t* blk_row1, int sub,
+                                       int gth) noexcept {
+@@ -170,7 +177,8 @@ SEPPIA_S8TC_HD S8tcU32x2 s8tc_pack_ql(const uint8_t* blk_row0, const uint8_t* bl
+     if constexpr (k_fmt == ExpertFormat::iq4_xs) {
+         const std::size_t off =
              8u + static_cast<std::size_t>(sub) * 16u + static_cast<std::size_t>(gth) * 4u;
 -        return S8tcU32x2{s8tc_load_u32(blk_row0 + off), s8tc_load_u32(blk_row1 + off)};
 +        return S8tcU32x2{s8tc_iq4_selectors(s8tc_load_u32(blk_row0 + off)),
 +                         s8tc_iq4_selectors(s8tc_load_u32(blk_row1 + off))};
      } else {
-diff --git a/src/kernels/dense/dense.h b/src/kernels/dense/dense.h
-index 55e9085..77c9527 100644
---- a/src/kernels/dense/dense.h
-+++ b/src/kernels/dense/dense.h
-@@ -73,2 +73,3 @@ void gemv_bf16_wide(const void* x_bf16, int m, int cols, const weights::Dense& w
- 
-+int small_gemm_limit() noexcept;
- bool supports_small_gemm_q8(const weights::Dense& w, int m) noexcept;
-diff --git a/src/kernels/dense/small_gemm.cu b/src/kernels/dense/small_gemm.cu
-index 95b41c2..15054b4 100644
---- a/src/kernels/dense/small_gemm.cu
-+++ b/src/kernels/dense/small_gemm.cu
-@@ -3,2 +3,3 @@
- #include "core/math.h"
-+#include "core/os.h"
- #include "kernels/common/format_predicates.h"
-@@ -269,4 +270,9 @@ bf16_row1_dot_kernel(const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* _
- 
-+int small_gemm_limit() noexcept {
-+    static const bool wide = env::flag("SEPPIA_ORIN_SMALL_GEMM").value_or(false);
-+    return wide ? 127 : k_small_gemm_max_m;
-+}
-+
- bool supports_small_gemm_q8(const weights::Dense& w, int m) noexcept {
--    return m > k_max_decode_m && m <= k_small_gemm_max_m &&
-+    return m > k_max_decode_m && m <= small_gemm_limit() &&
-            w.layout == weights::DenseLayout::s8tc_16x32 && w.row_map == nullptr &&
-@@ -290,3 +296,3 @@ void prepare_small_gemm_q8(const void* x_bf16, int m, int cols, bool needs_sum,
-     SEPPIA_CHECK(x_bf16 != nullptr && ws != nullptr, "dense::prepare_small_gemm_q8: null pointer");
--    SEPPIA_CHECK(m > 0 && m <= k_small_gemm_max_m && cols > 0 && (cols & 255) == 0,
-+    SEPPIA_CHECK(m > 0 && m <= small_gemm_limit() && cols > 0 && (cols & 255) == 0,
-                  "dense::prepare_small_gemm_q8: invalid shape");
+         const int grp = sub >> 1;
+         const int shift = (sub & 1) * 4;
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
-index 6f9bd9a..55606e0 100644
+index 33ababc..330562a 100644
 --- a/src/kernels/moe/decode_formats.cuh
 +++ b/src/kernels/moe/decode_formats.cuh
-@@ -768,5 +768,6 @@ __device__ __forceinline__ void decode_s8tc_row_chunk32(const uint8_t* codes, in
+@@ -729,9 +729,10 @@ __device__ __forceinline__ void decode_s8tc_row_chunk32(const uint8_t* codes, in
+             const S8tcU32x2 lp = moe_s8tc_ql_sub(tile->ql, sub, gid * 4 + gth);
+             const uint32_t q4 = hi_row ? lp.y : lp.x;
              const uint32_t lo =
 -                (k_fmt == ExpertFormat::iq4_xs) ? iq4_lo_to_s8x4(q4) : (q4 & 0x0F0F0F0Fu);
 +                (k_fmt == ExpertFormat::iq4_xs) ? iq4nl_sel_to_s8x4(q4) : (q4 & 0x0F0F0F0Fu);
@@ -285,11 +804,15 @@ index 6f9bd9a..55606e0 100644
 +                (k_fmt == ExpertFormat::iq4_xs) ? iq4nl_sel_to_s8x4(q4 >> 16)
 +                                                : ((q4 >> 4) & 0x0F0F0F0Fu);
              unpack4(lo, out_bf16x2 + 2 * gth);
+             unpack4(hi, out_bf16x2 + 8 + 2 * gth);
+         }
 diff --git a/src/kernels/moe/s8tc_device.cuh b/src/kernels/moe/s8tc_device.cuh
-index 02a055a..d829ccc 100644
+index 1e41820..558c51f 100644
 --- a/src/kernels/moe/s8tc_device.cuh
 +++ b/src/kernels/moe/s8tc_device.cuh
-@@ -365,6 +365,6 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
+@@ -330,10 +330,10 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
+     float (&acc)[BT][4]) {
+     uint32_t a_op[4];
      if constexpr (k_fmt == ExpertFormat::iq4_xs) {
 -        a_op[0] = iq4_lo_to_s8x4(qx);
 -        a_op[1] = iq4_lo_to_s8x4(qy);
@@ -300,11 +823,52 @@ index 02a055a..d829ccc 100644
 +        a_op[2] = iq4nl_sel_to_s8x4(qx >> 16);
 +        a_op[3] = iq4nl_sel_to_s8x4(qy >> 16);
      } else {
+         a_op[0] = qx & 0x0F0F0F0Fu;
+         a_op[1] = qy & 0x0F0F0F0Fu;
+diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
+index c5aea00..2fdeb5f 100644
+--- a/src/kernels/moe/s8tc_down.cu
++++ b/src/kernels/moe/s8tc_down.cu
+@@ -75,6 +75,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
+     const int t0 = 2 * gth;
+     const int n_q = n_blks * 8;
+     if constexpr (BT == 1) {
++        if constexpr (k_fmt == ExpertFormat::iq4_xs) {
++            if (m_chunk == 1) {
++#pragma unroll 1
++                for (int sb = 0; sb < n_sb; ++sb) {
++                    const int base = start_chunk * n_blks + sb * 8;
++                    const uint32_t lo = pdl_ro_u32(inter_qs + base * 8 + lane);
++                    const uint32_t hi = pdl_ro_u32(inter_qs + base * 8 + lane + 32);
++                    const float scale = pdl_ro_f32x2(inter_ds + base + (lane & 7)).x;
++                    auto load_b = [&](int, int blk, uint32_t& b0, uint32_t& b1) {
++                        const int src = (blk & 3) * 8 + gth;
++                        const uint32_t word = (blk & 4) ? hi : lo;
++                        b0 = __shfl_sync(0xffffffffu, word, src);
++                        b1 = __shfl_sync(0xffffffffu, word, src + 4);
++                    };
++                    auto load_ds = [&](int, int blk, float2& xd0, float2& xd1) {
++                        const float s = __shfl_sync(0xffffffffu, scale, blk & 7);
++                        xd0 = make_float2(gth == 0 ? s : 0.0f, 0.0f);
++                        xd1 = make_float2(0.0f, 0.0f);
++                    };
++                    s8tc_mma_tile_sb_bt<k_fmt, false, 1, E>(
++                        w_strip + static_cast<std::size_t>(sb) * k_tile_bytes, sb, lane, gid,
++                        load_b, load_ds, acc);
++                }
++                return;
++            }
++        }
+         const int off_g0 = (gid < m_chunk) ? ((start_chunk + gid) * n_q + gth) : -1;
+         const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
+         const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67e2402..caa76f0 100644
+index 67335ef..703bf67 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
-@@ -364,4 +364,31 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
+@@ -344,8 +344,35 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
+     }
+ }
  
 +template <l2::Evict E>
 +__device__ __forceinline__ void moe_up_iq4_single(
@@ -337,7 +901,11 @@ index 67e2402..caa76f0 100644
 -          int MaxBT, int KWarps, l2::Evict E>
 +          int MaxBT, int KWarps, l2::Evict E, bool Single = false, bool Redux = false>
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
-@@ -504,3 +531,12 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+ __global__ void __launch_bounds__(KWarps * 128, (KWarps == 4) ? 1 : ((MaxBT == 2) ? 2 : 3))
+ #else
+@@ -484,7 +511,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+             acc[bt][3] = 0.0f;
+         }
          if (warp_valid) {
 -            if constexpr (MaxBT == 2) {
 +            if constexpr (Single) {
@@ -351,7 +919,11 @@ index 67e2402..caa76f0 100644
 +                }
 +            } else if constexpr (MaxBT == 2) {
                  if (has_bt1) {
-@@ -594,5 +630,12 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+                     moe_up_run_sb<k_fmt, 2, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
+                                                       sb_begin, sb_end, lane, gid, gth, acc);
+@@ -574,9 +610,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+                             b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                     }
                      int sum_q = q;
 +#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 +                    if constexpr (Redux) {
@@ -366,42 +938,98 @@ index 67e2402..caa76f0 100644
 +                            sum_q += __shfl_xor_sync(0xFFFFFFFFu, sum_q, off);
 +                        }
                      }
-@@ -924,3 +967,4 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
+                     if (lane == 0) {
+                         inter_ds[pos_blk] = make_float2(d, d * static_cast<float>(sum_q));
+@@ -904,7 +947,8 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
+     }
+ }
  
 -template <ExpertFormat k_fmt, bool k_emit_q8, bool k_fuse_wl, int MaxBT, int KWarps = 2>
 +template <ExpertFormat k_fmt, bool k_emit_q8, bool k_fuse_wl, int MaxBT, int KWarps = 2,
 +          bool Single = false, bool Redux = false>
  void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, const uint32_t* x_qs,
-@@ -942,3 +986,3 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
+                                   const float2* x_ds, int m, const uint8_t* w, bool split,
+                                   bool softcap, bool evict_first, bool enable_pdl,
+@@ -922,7 +966,7 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
+                 std::decay_t<decltype(evict_c)>::value ? l2::Evict::first : l2::Evict::none;
+             constexpr auto k_fn =
                  moe_up_s8tc_persistent_kernel<k_fmt, k_sp, k_sc, k_emit_q8, k_fuse_wl, MaxBT,
 -                                              KWarps, k_ev>;
 +                                              KWarps, k_ev, Single, Redux>;
              CUDA_CHECK(pdl_launch(k_fn, grid, dim3(KWarps * 128), 0, stream, enable_pdl, s.wl, idx,
-@@ -1048,2 +1092,19 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+                                   nslots, shape.top_k, x_qs, x_ds, w, shape.hidden, shape.inter,
+                                   out_bf16, s.inter_qs, s.inter_ds, delta_gu, shape.swiglu_limit));
+@@ -985,6 +1029,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
+                                                        out_bf16, delta_gu, stream);
+ }
+ 
++template <bool k_fuse_wl>
++bool try_launch_orin_iq4_up(const S8tcScratch& s, const int32_t* wl_idx, const uint32_t* x_qs,
++                            const float2* x_ds, int m, const uint8_t* w13, bool split,
++                            const LaunchPolicy& policy, const Shape& shape,
++                            const float2* delta_gu, cudaStream_t stream) {
++    static const int mode = env::integer_or("SEPPIA_ORIN_IQ4_UP", 0);
++    const int nslots = m * shape.top_k;
++    if (!(mode >= 1 && mode <= 3 && nslots <= k_s8tc_m1_max_slots && policy.cc == 87 &&
++          m >= 1 && m <= 8 && shape.hidden == 2048 && shape.inter == 512 && shape.top_k == 8 &&
++          policy.sms > 0 && policy.sms <= 32 && nslots >= 8 && shape.experts >= 16)) {
++        return false;
++    }
++    if (mode == 1) {
++        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, true, false>(
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            policy.pdl, shape, nullptr, delta_gu, stream);
++    } else if (mode == 2) {
++        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, false, true>(
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            policy.pdl, shape, nullptr, delta_gu, stream);
++    } else {
++        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, true, true>(
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            policy.pdl, shape, nullptr, delta_gu, stream);
++    }
++    return true;
++}
++
+ }  // namespace
+ 
+ namespace detail {
+@@ -998,7 +1070,14 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+     if (!has_x_q8) {
+         launch_prep_up(x_bf16, idx, m, shape.hidden, shape.top_k, s, policy.pdl, stream);
+         dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
+-            launch_up_s8tc_persistent_fmt<std::decay_t<decltype(fmt_tag)>::value, true, false>(
++            constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
++            if constexpr (k_f == ExpertFormat::iq4_xs) {
++                if (try_launch_orin_iq4_up<false>(s, nullptr, x_qs, x_ds, m, w13, split, policy,
++                                                  shape, delta_gu, stream)) {
++                    return;
++                }
++            }
++            launch_up_s8tc_persistent_fmt<k_f, true, false>(
+                 s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
+                 policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
+         });
+@@ -1012,6 +1091,12 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+     }
+     dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
          constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
 +        if constexpr (k_f == ExpertFormat::iq4_xs) {
-+            static const int mode = env::integer_or("SEPPIA_ORIN_IQ4_UP", 0);
-+            if (mode >= 1 && mode <= 3 && skip_fuse_wl && policy.cc == 87 && m <= 8 &&
-+                shape.hidden == 2048 && shape.inter == 512 && shape.top_k == 8 &&
-+                policy.sms > 0 && policy.sms <= 32 && nslots >= 16 && shape.experts >= 16) {
-+                const auto launch = [&]<bool Single, bool Redux>() {
-+                    launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, false, 1, 2, Single,
-+                                                 Redux>(
-+                        s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act,
-+                        policy.l2_evict_first, policy.pdl, shape, nullptr, delta_gu, stream);
-+                };
-+                if (mode == 1) launch.template operator()<true, false>();
-+                if (mode == 2) launch.template operator()<false, true>();
-+                if (mode == 3) launch.template operator()<true, true>();
++            if (try_launch_orin_iq4_up<true>(s, idx, x_qs, x_ds, m, w13, split, policy, shape,
++                                             delta_gu, stream)) {
 +                return;
 +            }
 +        }
-         if (skip_fuse_wl) {
+         if (wide) {
+             launch_up_s8tc_persistent_fmt<k_f, true, false>(
+                 s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
 diff --git a/src/kernels/moe/wgemm_q8_formats.cuh b/src/kernels/moe/wgemm_q8_formats.cuh
 index 1462abb..683ef13 100644
 --- a/src/kernels/moe/wgemm_q8_formats.cuh
 +++ b/src/kernels/moe/wgemm_q8_formats.cuh
-@@ -369,6 +369,6 @@ __device__ __forceinline__ void decode_w_half_q8(const unsigned char* ws, int wa
+@@ -367,10 +367,10 @@ __device__ __forceinline__ void decode_w_half_q8(const unsigned char* ws, int wa
+                 w1 = q_odd ? p.w : p.y;
+             }
              if constexpr (k_fmt == ExpertFormat::iq4_xs) {
 -                b0[0] = iq4_lo_to_s8x4(w0);
 -                b1[0] = iq4_hi_to_s8x4(w0);
@@ -412,128 +1040,122 @@ index 1462abb..683ef13 100644
 +                b0[1] = iq4nl_sel_to_s8x4(w1);
 +                b1[1] = iq4nl_sel_to_s8x4(w1 >> 16);
              } else {
-diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
-index 4303110..15e997a 100644
---- a/src/models/common/dflash2.cpp
-+++ b/src/models/common/dflash2.cpp
-@@ -2112,3 +2112,2 @@ void DFlash2::init_shortlist(Stream stream) {
-         int chosen_vocab = 0;
--        int chosen_tier = -1;
-         std::size_t chosen_bytes = 0;
-@@ -2122,3 +2121,2 @@ void DFlash2::init_shortlist(Stream stream) {
-                 chosen_vocab = cand_vocab;
--                chosen_tier = t;
-                 chosen_bytes = cand_bytes;
-@@ -2129,2 +2127,18 @@ void DFlash2::init_shortlist(Stream stream) {
-         if (chosen_vocab > 0) {
-+            if (use_qwen4_segments) {
-+                const auto packed = chosen_row_map - shortlist_map_dev_;
-+                for (int t = 0; t < pruned_tiers; ++t) {
-+                    const auto& st = tiers_[static_cast<std::size_t>(t)];
-+                    if (st.q4_required_vocab > chosen_vocab) continue;
-+                    const auto logical = st.row_map_dev - shortlist_map_dev_;
-+                    const int split = st.q4_skip_at_tile * 16;
-+                    const int gap = st.q4_skip_delta_tiles * 16;
-+                    for (int row = 0; row < st.hot_offset; ++row) {
-+                        const int phys = row + (split > 0 && row >= split ? gap : 0);
-+                        SEPPIA_CHECK(phys >= 0 && phys < chosen_vocab &&
-+                                         host_init[logical + row] == host_init[packed + phys],
-+                                     "dflash2: compact Q4 tier row mismatch");
-+                    }
-+                }
-+            }
-             compact_q4_buf_ = cuda::DeviceBuffer(chosen_bytes);
-@@ -2133,3 +2147,2 @@ void DFlash2::init_shortlist(Stream stream) {
-             compact_q4_vocab_ = chosen_vocab;
--            compact_q4_tier_ = chosen_tier;
-         } else {
-@@ -2375,4 +2388,3 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode, int num_s
-     }
--    const bool q4_tier_matches = !segmented_shortlist_ || tier_idx == compact_q4_tier_;
--    if (q4_tier_matches && compact_q4_buf_.data() != nullptr && st.hot_offset > 0 &&
-+    if (compact_q4_buf_.data() != nullptr && st.hot_offset > 0 &&
-         st.q4_required_vocab > 0 && st.q4_required_vocab <= compact_q4_vocab_ &&
-diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 7b3415b..149a580 100644
---- a/src/models/common/dflash2.h
-+++ b/src/models/common/dflash2.h
-@@ -805,3 +805,2 @@ class DFlash2 final : public draft::Drafter {
-     int compact_q4_vocab_ = 0;
--    int compact_q4_tier_ = -1;
-     std::size_t vram_reserve_bytes_ = 0;
+                 b0[0] = w0 & 0x0F0F0F0Fu;
+                 b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index 8f5d0dd..4a38d87 100644
+index e146f70..a275ac3 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
-@@ -217,2 +217,5 @@ class ModelRuntime {
+@@ -232,6 +232,9 @@ class ModelRuntime {
+     virtual void set_slot_modifiers(int32_t /*slot_id*/, const Sampling& /*sampling*/,
+                                     std::span<const int32_t> /*history_tokens*/) {}
      virtual void copy_slot(SlotRef /*dst*/, SlotRef /*src*/) {}
 +    virtual bool supports_prompt_logits() const noexcept { return false; }
 +    virtual void save_prompt_logits(int32_t, const float*) {}
 +    virtual const float* restore_prompt_logits(int32_t, int32_t) { return nullptr; }
      virtual void copy_kv_pages(std::span<const int32_t> /*dst_pages*/,
+                                std::span<const int32_t> /*src_pages*/) {}
+     virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fbd83a7..0e1642e 100644
+index fa6e6a4..c4743c1 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
-@@ -4,2 +4,3 @@
+@@ -2,6 +2,7 @@
+ 
+ #include "core/check.h"
  #include "core/cuda_check.h"
 +#include "core/log.h"
- #include "core/os.h"
-@@ -34,3 +35,9 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+ #include "core/perf.h"
+ 
+ #include <cuda_runtime.h>
+@@ -31,7 +32,9 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+                                      std::size_t vram_floor_bytes) {
+     if (!graphs_enabled_ || !state_->batch_pool_initialized) return;
      const bool use_uva_ple = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
--    if (state_->has_ple && !use_uva_ple) return;
+-    if (state_->has_ple && !use_uva_ple) {
 +    const bool direct = state_->has_ple && !use_uva_ple;
-+    if (direct && (!env::flag("SEPPIA_ORIN_WARM_VERIFY").value_or(false) ||
-+                   !env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false) ||
-+                   weights_->spill_moe != nullptr || model_.ple_layer_idx <= 0 ||
-+                   model_.ple_layer_idx >= model_.num_layers || state_->ple_active_slot != 0 ||
-+                   drafter_ == nullptr || drafter_->supports_tree_mode() ||
-+                   state_->gdn_stash_max_rows < k_max_decode_m)) return;
- 
-@@ -122,2 +129,22 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
- 
++    static const bool warm_direct = env::flag("SEPPIA_ORIN_WARM_VERIFY").value_or(false);
 +    if (direct) {
-+        if (!has_fast_head) return;
-+        constexpr auto head = StepHeadKind::pruned_argmax;
-+        const auto before = step_graphs_.entries.size();
-+        const uint8_t flags = current_step_flags(true, false, false);
-+        if (!warm_key(StepGraphKey{1, head, StepKind::linear_decode, flags, 1})) return;
-+        const int max_m = std::clamp(drafter_->max_tokens() + 1, 2, k_max_decode_m);
-+        for (int m = 2; m <= max_m; ++m) {
-+            if (can_overlap_draft_ctx_proj(m)) continue;
-+            const auto rows = static_cast<uint8_t>(m);
-+            for (auto stage : {StepStage::pre_ple, StepStage::post_ple}) {
-+                if (!warm_key(StepGraphKey{rows, head, StepKind::solo_verify_only, flags, 1,
-+                                           stage})) return;
+         if (state_->ple_dev_raw[0].data() == nullptr) return;
+         state_->ple_prefetch.drain();
+         state_->ple_active_slot = 0;
+@@ -124,6 +127,48 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+     };
+ 
+     const bool has_sparse_qsa = wants_sparse_qsa(state_->max_ctx);
++    if (direct && warm_direct && has_fast_head && weights_->spill_moe == nullptr &&
++        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers) {
++        const uint8_t solo_flags = current_step_flags(true, false, false);
++        for (StepHeadKind hk : {StepHeadKind::pruned_argmax, StepHeadKind::pruned_topk}) {
++            for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1, st})) {
++                    return;
++                }
++            }
++            if (drafter_ != nullptr && state_->gdn_stash_max_rows >= k_max_decode_m) {
++                const uint8_t flags = current_step_flags(true, false, false);
++                const bool tree_verify = drafter_->supports_tree_mode() &&
++                                         !weights_->embed_on_host &&
++                                         static_cast<bool>(state_->ple_copy_stream);
++                if (tree_verify) {
++                    for (const int solo_m : {k_evict_tree_m, k_max_decode_m}) {
++                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
++                                                       StepKind::solo_verify_only, flags, 1,
++                                                       st})) {
++                                return;
++                            }
++                        }
++                    }
++                } else {
++                    const int max_linear_m =
++                        std::clamp(drafter_->max_tokens() + 1, 2, k_max_decode_m);
++                    for (int solo_m = 2; solo_m <= max_linear_m; ++solo_m) {
++                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
++                                                       StepKind::solo_verify_only, flags, 1,
++                                                       st})) {
++                                return;
++                            }
++                        }
++                    }
++                }
 +            }
 +        }
-+        if (step_graphs_.entries.size() - before == static_cast<std::size_t>(max_m * 2 - 1)) {
-+            log::info("qwen4: Direct PLE greedy graphs uploaded");
-+        }
++        log::info("qwen4: direct-PLE split graphs warmed");
 +        return;
 +    }
-     if (has_fast_head) {
-@@ -220,2 +247,14 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+     for (const bool sparse_qsa : {false, true}) {
+         if (sparse_qsa && !has_sparse_qsa) continue;
+         if (has_fast_head) {
+@@ -251,6 +296,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+          req.slots[0].offset_rows == 0);
+     if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
 +        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
 +        BatchRequest effective_req = req;
 +        effective_req.bucket_slots = 1;
 +        effective_req.verify_bucket_rows = 0;
 +        effective_req.total_rows = 1;
-+        const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
-+        static const bool fwd_prof = env::flag("SEPPIA_FWD_PROF").value_or(false);
 +        const bool split_ple =
-+            env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false) && state_->has_ple &&
-+            !use_uva_ple && ple_layer > 0 && ple_layer < model_.num_layers &&
-+            weights_->spill_moe == nullptr && effective_req.allow_graph && graphs_enabled_ &&
-+            batch_ple_graph && !fwd_prof;
++            state_->has_ple && !use_uva_ple && model_.ple_layer_idx > 0 &&
++            model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
++            effective_req.allow_graph && graphs_enabled_ && batch_ple_graph;
          if (state_->pending_gdn.solo_active || state_->pending_gdn.batch_active) {
-@@ -246,3 +285,3 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+             flush_pending_gdn_if_needed(stream);
+         }
+@@ -277,7 +331,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+ 
+         const std::array<int32_t, 1> tok_arr{slot0.token_id};
          stage_embed_if_host(tok_arr);
 -        if (state_->has_ple && !use_uva_ple) {
 +        if (state_->has_ple && !use_uva_ple && !split_ple) {
-             stage_ple_from_slot(0, 0, tok_arr);
-@@ -251,7 +290,2 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+             SEPPIA_CHECK(1 <= state_->ple_max_stage_tokens,
+                          "qwen4::step_batch: PLE staging capacity < 1");
+             state_->ple_prefetch.drain();
+@@ -286,11 +340,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+             state_->ple_active_slot = 0;
+         }
  
 -        BatchRequest effective_req = req;
 -        effective_req.bucket_slots = 1;
@@ -541,143 +1163,205 @@ index fbd83a7..0e1642e 100644
 -        effective_req.total_rows = 1;
 -
          const bool supports_s8tc_q6k =
-@@ -266,5 +300,5 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
-                                current_step_flags(paged, sparse_qsa, false), 1};
--        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
-         const bool allow_graph =
--            effective_req.allow_graph && (batch_ple_graph || !state_->has_ple || use_uva_ple);
-+            effective_req.allow_graph &&
-+            (split_ple || batch_ple_graph || !state_->has_ple || use_uva_ple);
-         if (graphs_enabled_ && !allow_graph) {
-@@ -277,3 +311,31 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+             kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1);
+         const SamplerGraphKey sk = state_->batch_sampler.select_graph_key(
+@@ -309,7 +358,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+                                !effective_req.allow_graph ? "disabled by request"
+                                                           : "PLE staging buffer unavailable");
+         }
+-        if (allow_graph && state_->has_ple && !use_uva_ple) {
++        if (allow_graph && state_->has_ple && !use_uva_ple && !split_ple) {
+             SEPPIA_CHECK(state_->ple_active_slot == 0,
+                          "qwen4::step_batch: graphed staged PLE requires ple_active_slot == 0");
+         }
+@@ -317,7 +366,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+             state_->batch_sampler.stage_request(effective_req, stream);
+         }
  
 -        const model::GraphCaptureResult replay = run_step_graph(key, allow_graph, &effective_req);
-+        model::GraphCaptureResult replay{};
-+        if (split_ple) {
-+            StepGraphKey pre_key = key;
-+            pre_key.stage = StepStage::pre_ple;
-+            const model::GraphCaptureResult pre_replay =
-+                run_step_graph(pre_key, allow_graph, &effective_req);
-+
-+            stage_ple_from_slot(0, 0, tok_arr);
-+            state_->ple_ready_event[0].wait(stream);
-+            state_->ple_active_slot = 0;
-+
-+            StepGraphKey post_key = key;
-+            post_key.stage = StepStage::post_ple;
-+            const model::GraphCaptureResult post_replay =
-+                run_step_graph(post_key, allow_graph, &effective_req);
-+            if (pre_replay.status == model::GraphReplay::fallback) {
-+                replay = pre_replay;
-+            } else if (post_replay.status == model::GraphReplay::fallback) {
-+                replay = post_replay;
-+            } else if (pre_replay.status == model::GraphReplay::captured ||
-+                       post_replay.status == model::GraphReplay::captured) {
-+                replay.status = model::GraphReplay::captured;
-+            } else {
-+                replay.status = model::GraphReplay::hit;
-+            }
-+            model::record_graph_result(perf::state().decode_graph, replay);
-+        } else {
-+            replay = run_step_graph(key, allow_graph, &effective_req);
-+        }
++        const model::GraphCaptureResult replay =
++            split_ple
++                ? run_split_ple_graph(key, allow_graph, tok_arr, perf::state().decode_graph,
++                                      &effective_req)
++                : run_step_graph(key, allow_graph, &effective_req);
          if (state_->has_ple && !use_uva_ple) {
+             state_->ple_consumed_event[0].record(stream);
+             state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 471c24b..6a0d9fb 100644
+index 4f9331c..5e889f9 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
-@@ -1334,2 +1334,4 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
+@@ -1310,6 +1310,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
+ }
+ 
  HcPrefillCache Qwen4Runtime::init_hc_prefill_cache(nn::Ctx& c, int tokens) const {
 +    static const bool short_cache = env::flag("SEPPIA_ORIN_HC_CACHE").value_or(true);
 +    if (!short_cache && tokens < 128) return {};
      const int hidden = model_.hidden;
-@@ -2999,3 +3001,15 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+     const int hc_count = eff_hc_count(model_);
+     const int hc_lowrank = eff_hc_lowrank(model_);
+@@ -2968,7 +2970,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+     const bool is_batch = (key.mode == StepKind::batch_verify);
+     const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
 +    const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
-     const bool use_tree_spec = (!is_batch && is_deferred && rows <= kernels::k_max_tree_nodes);
-+    const bool run_pre_ple = key.stage != StepStage::post_ple;
-+    const bool run_post_ple = key.stage != StepStage::pre_ple;
-+    const int layer_begin = key.stage == StepStage::post_ple ? ple_layer : 0;
-+    const int layer_end = key.stage == StepStage::pre_ple ? ple_layer : model_.num_layers;
+     const bool use_tree_spec = (!is_batch && is_deferred && rows <= k_qwen4_max_tree_nodes);
++    const bool run_pre_ple = (key.stage != StepStage::post_ple);
++    const bool run_post_ple = (key.stage != StepStage::pre_ple);
++    const int layer_begin = run_pre_ple ? 0 : ple_layer;
++    const int layer_end = run_post_ple ? model_.num_layers : ple_layer;
 +    if (key.stage != StepStage::full) {
-+        SEPPIA_CHECK((key.mode == StepKind::linear_decode ||
-+                      key.mode == StepKind::solo_verify_only) &&
-+                         state_->has_ple && ple_layer > 0 &&
-+                         ple_layer < model_.num_layers && weights_->spill_moe == nullptr,
++        SEPPIA_CHECK(!is_batch && !is_solo_mega && state_->has_ple &&
++                         weights_->ple_uva_dev_ptr == nullptr && weights_->spill_moe == nullptr &&
++                         ple_layer > 0 && ple_layer < model_.num_layers &&
++                         rows <= k_max_step_rows,
 +                     "qwen4: PLE split stage requires solo Direct-PLE without SpillMoe");
 +    }
      const int capture_slots =
-@@ -3012,3 +3026,3 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+         is_batch ? std::min<int>({state_->max_slots, rows,
+                                   std::max<int>(1, static_cast<int>(key.bucket_slots))})
+@@ -2983,7 +2997,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+     const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
+ 
      if (!c.is_measuring()) {
 -        if (state_->step_io.is_mapped && state_->step_in_dev != nullptr) {
 +        if (run_pre_ple && state_->step_io.is_mapped && state_->step_in_dev != nullptr) {
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
-@@ -3064,3 +3078,3 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                                        sizeof(StepInDev), cudaMemcpyDefault, c.stream));
+             cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
+@@ -3034,7 +3048,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+         (is_batch && rows > k_max_step_rows)
+             ? c.alloc<__nv_bfloat16>(rows, hc_dim)
              : nn::Tensor<__nv_bfloat16>{state_->dev_hc_mid, rows, hc_dim};
 -    {
 +    if (run_pre_ple) {
          auto sc = c.scope();
-@@ -3106,3 +3120,3 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
-     fp_mark(fp_embed, c.stream);
+         nn::Tensor<__nv_bfloat16> emb_out{};
+         if (weights_->embed_on_host) {
+@@ -3075,7 +3089,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+             : -1;
+     bool bg_proj_launched = false;
+ 
 -    for (int il = 0; il < model_.num_layers; ++il) {
 +    for (int il = layer_begin; il < layer_end; ++il) {
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
-@@ -3122,2 +3136,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                   hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
+                   hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
+@@ -3091,6 +3105,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+         }
+     }
  
 +    if (!run_post_ple) {
 +        if (bg_proj_launched) state_->draft_join_event.wait(c.stream);
 +        return;
 +    }
 +
-     if (!is_batch && !c.is_measuring()) seal_step_all_layers(rows, bt0, c.stream);
-@@ -3288,3 +3307,4 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+     static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
+     const bool solo_seal_wide =
+         !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
+@@ -3264,7 +3283,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+         state_->draft_join_event.wait(c.stream);
+     }
  
 -    if (!c.is_measuring() && state_->step_io.is_mapped && state_->step_out_dev != nullptr) {
 +    if (!c.is_measuring() && run_post_ple && state_->step_io.is_mapped &&
 +        state_->step_out_dev != nullptr) {
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_mapped_dev(), state_->step_out_dev,
-@@ -3301,3 +3321,5 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+                                    sizeof(StepOutDev), cudaMemcpyDefault, c.stream));
+     }
+@@ -3273,15 +3293,17 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key, bool allow_graph,
+                                                        const BatchRequest* batch_req) {
      Stream s = stream_.get();
 -    if (weights_->spill_moe != nullptr) {
 +    SEPPIA_CHECK(key.stage == StepStage::full || weights_->spill_moe == nullptr,
 +                 "qwen4: PLE split graph does not support SpillMoe");
 +    if (key.stage != StepStage::post_ple && weights_->spill_moe != nullptr) {
          if (state_->pending_spill_settle_rows > 0) {
-@@ -3308,3 +3330,4 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+             weights_->spill_moe->settle_accepted(state_->pending_spill_settle_rows);
+             state_->pending_spill_settle_rows = 0;
+         }
+         weights_->spill_moe->begin_window(s);
      }
 -    if (!state_->step_io.is_mapped && state_->step_in_dev != nullptr &&
+-        state_->step_io.in_host() != nullptr) {
 +    if (key.stage != StepStage::post_ple && !state_->step_io.is_mapped &&
-+        state_->step_in_dev != nullptr &&
-         state_->step_io.in_host() != nullptr) {
-@@ -3329,4 +3352,4 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
-     if (allow_graph && graphs_enabled_ && !fp_enabled()) {
--        SEPPIA_CHECK(!state_->has_ple || weights_->ple_uva_dev_ptr != nullptr ||
--                         state_->ple_active_slot == 0,
-+        SEPPIA_CHECK(key.stage == StepStage::pre_ple || !state_->has_ple ||
-+                         weights_->ple_uva_dev_ptr != nullptr || state_->ple_active_slot == 0,
-                      "qwen4: captured PLE step requires staging slot zero");
-@@ -3334,3 +3357,3 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
++        state_->step_in_dev != nullptr && state_->step_io.in_host() != nullptr) {
+         CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
+                                    sizeof(StepInDev), cudaMemcpyHostToDevice, s));
+         state_->ev_in_consumed.record(s);
+@@ -3301,13 +3323,14 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+ 
+     model::GraphCaptureResult replay{};
+     if (allow_graph && graphs_enabled_) {
+-        if (state_->has_ple && weights_->ple_uva_dev_ptr == nullptr) {
++        if (key.stage != StepStage::pre_ple && state_->has_ple &&
++            weights_->ple_uva_dev_ptr == nullptr) {
+             SEPPIA_CHECK(state_->ple_active_slot == 0,
+                          "qwen4::run_step_graph: staged PLE graph requires ple_active_slot == 0");
+         }
+         replay = model::capture_or_replay(step_graphs_, key, s, emit_body);
          if (replay.status == model::GraphReplay::fallback) emit_body();
 -        model::record_graph_result(metric, replay);
 +        if (key.stage == StepStage::full) model::record_graph_result(metric, replay);
          const bool fb = (replay.status == model::GraphReplay::fallback);
-@@ -3355,4 +3378,4 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+         const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
+         if (key.mode == StepKind::solo_drafter_mega) {
+@@ -3328,8 +3351,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+         emit_body();
+     }
  
 -    if (!state_->step_io.is_mapped && state_->step_out_dev != nullptr &&
 -        state_->step_io.out_host() != nullptr) {
 +    if (key.stage != StepStage::pre_ple && !state_->step_io.is_mapped &&
 +        state_->step_out_dev != nullptr && state_->step_io.out_host() != nullptr) {
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
-@@ -3364,3 +3387,3 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+                                    sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
+     }
+@@ -3337,7 +3360,35 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+         weights_->spill_moe->after_graph_launch(s);
+         state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
 -    state_->step_in_in_flight = true;
 +    if (key.stage != StepStage::post_ple) state_->step_in_in_flight = true;
++    return replay;
++}
++
++model::GraphCaptureResult Qwen4Runtime::run_split_ple_graph(const StepGraphKey& key,
++                                                            bool allow_graph,
++                                                            std::span<const int32_t> tok_span,
++                                                            perf::GraphStats& metric,
++                                                            const BatchRequest* batch_req) {
++    StepGraphKey pre_key = key;
++    StepGraphKey post_key = key;
++    pre_key.stage = StepStage::pre_ple;
++    post_key.stage = StepStage::post_ple;
++    const model::GraphCaptureResult pre = run_step_graph(pre_key, allow_graph, batch_req);
++    state_->ple_prefetch.drain();
++    stage_ple_from_slot(0, 0, tok_span);
++    state_->ple_ready_event[0].wait(stream_.get());
++    state_->ple_active_slot = 0;
++    const model::GraphCaptureResult post = run_step_graph(post_key, allow_graph, batch_req);
++    model::GraphCaptureResult replay = post;
++    if (pre.status == model::GraphReplay::fallback) {
++        replay = pre;
++    } else if (post.status == model::GraphReplay::fallback) {
++        replay = post;
++    } else if (pre.status == model::GraphReplay::captured ||
++               post.status == model::GraphReplay::captured) {
++        replay.status = model::GraphReplay::captured;
++    }
++    model::record_graph_result(metric, replay);
      return replay;
+ }
+ 
 diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
-index 6180989..f9851e3 100644
+index dc33993..c62ba59 100644
 --- a/src/models/qwen4/internal.h
 +++ b/src/models/qwen4/internal.h
-@@ -99,2 +99,8 @@ enum class StepKind : uint8_t {
+@@ -99,6 +99,12 @@ enum class StepKind : uint8_t {
+     batch_verify = 3,
+ };
  
 +enum class StepStage : uint8_t {
 +    full = 0,
@@ -686,41 +1370,71 @@ index 6180989..f9851e3 100644
 +};
 +
  inline constexpr uint8_t k_step_flag_paged = 1u << 0;
-@@ -113,2 +119,3 @@ struct StepGraphKey {
+ inline constexpr uint8_t k_step_flag_cvec_steer = 1u << 1;
+ inline constexpr uint8_t k_step_flag_has_modifiers = 1u << 2;
+@@ -113,6 +119,7 @@ struct StepGraphKey {
+     StepKind mode = StepKind::linear_decode;
+     uint8_t flags = 0;
      uint8_t bucket_slots = 1;
 +    StepStage stage = StepStage::full;
  
-@@ -656,2 +663,3 @@ struct State {
+     constexpr bool paged() const noexcept { return (flags & k_step_flag_paged) != 0u; }
+     constexpr bool has_cvec_steer() const noexcept {
+@@ -546,6 +553,7 @@ struct State {
+     kernels::TreeSpec* dev_batch_slot_trees = nullptr;
+     __nv_bfloat16* dev_batch_embed_stage = nullptr;
      float* dev_batch_logits = nullptr;
 +    float* dev_prompt_logits = nullptr;
      uint16_t* dev_batch_taps = nullptr;
-@@ -834,2 +842,5 @@ class Qwen4Runtime final : public ModelRuntime {
+     int batch_logits_rows = 0;
+ 
+@@ -727,6 +735,9 @@ class Qwen4Runtime final : public ModelRuntime {
+     void set_slot_modifiers(int32_t slot_id, const Sampling& sampling,
+                             std::span<const int32_t> history_tokens) override;
      void copy_slot(SlotRef dst, SlotRef src) override;
 +    bool supports_prompt_logits() const noexcept override;
 +    void save_prompt_logits(int32_t checkpoint_id, const float* logits) override;
 +    const float* restore_prompt_logits(int32_t checkpoint_id, int32_t slot_id) override;
      void copy_kv_pages(std::span<const int32_t> dst_pages,
+                        std::span<const int32_t> src_pages) override;
+     SlotSampleResult sample_slot_logits(int32_t slot_id, const SlotSampling& sampling,
+@@ -923,6 +934,10 @@ class Qwen4Runtime final : public ModelRuntime {
+                       const BatchRequest* batch_req = nullptr) const;
+     model::GraphCaptureResult run_step_graph(const StepGraphKey& key, bool allow_graph,
+                                              const BatchRequest* batch_req = nullptr);
++    model::GraphCaptureResult run_split_ple_graph(const StepGraphKey& key, bool allow_graph,
++                                                  std::span<const int32_t> tok_span,
++                                                  perf::GraphStats& metric,
++                                                  const BatchRequest* batch_req = nullptr);
+     void flush_pending_gdn_if_needed(Stream stream = nullptr);
+     void commit_solo_non_gdn_deferred(int keep_tokens, int round_pos, bool compact_tree,
+                                       bool need_dflash_taps, Stream s);
 diff --git a/src/models/qwen4/qwen4.cpp b/src/models/qwen4/qwen4.cpp
-index 19df8e4..43a4252 100644
+index 7dd2ff2..d5aee7d 100644
 --- a/src/models/qwen4/qwen4.cpp
 +++ b/src/models/qwen4/qwen4.cpp
-@@ -33,2 +33,3 @@ constexpr std::size_t k_max_ple_ring_bytes = std::size_t{32} << 20;
- constexpr std::size_t k_kv_grow_headroom_bytes = std::size_t{256} << 20;
+@@ -30,6 +30,7 @@ namespace seppia::models::qwen4 {
+ namespace {
+ 
+ constexpr std::size_t k_align_bytes = model::k_align_bytes;
 +constexpr std::size_t k_pruned_headroom_bytes = std::size_t{256} << 20;
  constexpr std::size_t k_prefill_vram_headroom_bytes = std::size_t{512} << 20;
-@@ -942,3 +943,3 @@ void Qwen4Runtime::allocate_scratch() {
-     state_->prefill_chunk_cap = cap;
--    for (int tail_m : {255, 128, 127, 63, 49, 48, 17, 16}) {
-+    for (int tail_m : {255, 128, 127, 65, 64, 63, 49, 48, 17, 16}) {
-         if (tail_m > 0 && tail_m < cap) {
-@@ -1104,3 +1105,5 @@ std::size_t Qwen4Runtime::pruned_unembed_reserve_bytes() const noexcept {
+ constexpr double k_mib_bytes = 1048576.0;
+ 
+@@ -983,7 +984,9 @@ bool Qwen4Runtime::can_use_pruned_unembed() const noexcept {
+ 
+ std::size_t Qwen4Runtime::pruned_unembed_reserve_bytes() const noexcept {
      if (!can_use_pruned_unembed()) return 0;
 -    return state_->pruned_unembed.reserve_bytes(weights_->lm_head, model_.vocab_size);
 +    const std::size_t bytes =
 +        state_->pruned_unembed.reserve_bytes(weights_->lm_head, model_.vocab_size);
 +    return bytes == 0 ? 0 : vram::sat_add(bytes, k_pruned_headroom_bytes);
  }
-@@ -1138,8 +1141,14 @@ std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
+ 
+ std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
+@@ -1042,12 +1045,20 @@ std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
+ }
+ 
  void Qwen4Runtime::init_pruned_unembed() {
 -    if (!can_use_pruned_unembed()) return;
 -    constexpr std::size_t k_pruned_headroom_bytes = std::size_t{256} << 20;
@@ -728,247 +1442,284 @@ index 19df8e4..43a4252 100644
 -                                k_pruned_headroom_bytes,
 -                                "qwen4: insufficient free VRAM for pruned unembed index",
 -                                cfg_.vram_floor_bytes);
-+    const bool requested = can_use_pruned_unembed();
-+    if (requested) {
++    if (can_use_pruned_unembed()) {
 +        state_->pruned_unembed.init(weights_->lm_head, model_.vocab_size, cfg_.facts, stream_.get(),
 +                                    k_pruned_headroom_bytes,
 +                                    "qwen4: insufficient free VRAM for pruned unembed index",
 +                                    cfg_.vram_floor_bytes);
 +    }
-+    char msg[128];
-+    std::snprintf(msg, sizeof(msg), "qwen4: pruned_unembed=%s prefill_chunk=%d",
-+                  state_->pruned_unembed.ready ? "ready" : (requested ? "fallback" : "off"),
++    char msg[256];
++    std::snprintf(msg, sizeof(msg),
++                  "qwen4: pruned_unembed=%s decode_scratch=%.1f MiB prefill_scratch=%.1f MiB chunk_cap=%d",
++                  state_->pruned_unembed.ready ? "on" : "off",
++                  static_cast<double>(state_->decode_scratch.capacity_bytes()) / k_mib_bytes,
++                  static_cast<double>(state_->prefill_scratch.capacity_bytes()) / k_mib_bytes,
 +                  state_->prefill_chunk_cap);
 +    log::info(msg);
  }
+ 
+ void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index b9790d7..c5c5e8d 100644
+index e18cfce..b86a3c9 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
-@@ -886,3 +886,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -997,9 +997,17 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             const std::span<const int32_t> tok_span(batch_tokens.data(),
+                                                     static_cast<std::size_t>(exec_rows));
              stage_embed_if_host(tok_span);
 -            if (state_->has_ple && !ple_uva) {
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
-+            static const bool fwd_prof = env::flag("SEPPIA_FWD_PROF").value_or(false);
 +            const bool split_ple =
-+                env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false) && state_->has_ple &&
-+                !ple_uva && model_.ple_layer_idx > 0 &&
++                state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
-+                graphs_enabled_ && !fwd_prof && !overlap_ctx_proj;
++                graphs_enabled_ && !overlap_ctx_proj && exec_rows <= k_max_step_rows;
 +            if (state_->has_ple && !ple_uva && !split_ple) {
++                state_->ple_prefetch.drain();
                  stage_ple_from_slot(0, 0, tok_span);
-@@ -900,4 +908,2 @@ SpecStats Qwen4Runtime::run_spec_decode(
-                                                  : StepHeadKind::dense_logits);
+                 state_->ple_ready_event[0].wait(stream_.get());
++                state_->ple_active_slot = 0;
+             }
+             if (m <= k_max_decode_m) {
+                 CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
+@@ -1032,14 +1040,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                                            sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
+                                            stream_.get()));
+             }
 -            const bool overlap_ctx_proj =
 -                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
              const uint8_t step_flags = current_step_flags(
-@@ -905,5 +911,31 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                 paged_slot0, wants_sparse_qsa(round_pos + exec_rows), overlap_ctx_proj);
              const auto verify_t0 = std::chrono::steady_clock::now();
 -            const model::GraphCaptureResult replay = run_step_graph(
 -                StepGraphKey{bucket_rows, head_kind, StepKind::solo_verify_only, step_flags, 1},
--                true);
+-                !state_->has_ple || ple_uva);
 +            const StepGraphKey key{bucket_rows, head_kind, StepKind::solo_verify_only, step_flags,
 +                                   1};
-+            model::GraphCaptureResult replay{};
-+            if (split_ple) {
-+                StepGraphKey pre_key = key;
-+                pre_key.stage = StepStage::pre_ple;
-+                const model::GraphCaptureResult pre_replay = run_step_graph(pre_key, true);
-+
-+                stage_ple_from_slot(0, 0, tok_span);
-+                state_->ple_ready_event[0].wait(stream_.get());
-+                state_->ple_active_slot = 0;
-+
-+                StepGraphKey post_key = key;
-+                post_key.stage = StepStage::post_ple;
-+                const model::GraphCaptureResult post_replay = run_step_graph(post_key, true);
-+                if (pre_replay.status == model::GraphReplay::fallback) {
-+                    replay = pre_replay;
-+                } else if (post_replay.status == model::GraphReplay::fallback) {
-+                    replay = post_replay;
-+                } else if (pre_replay.status == model::GraphReplay::captured ||
-+                           post_replay.status == model::GraphReplay::captured) {
-+                    replay.status = model::GraphReplay::captured;
-+                } else {
-+                    replay.status = model::GraphReplay::hit;
-+                }
-+                model::record_graph_result(perf::state().spec_graph, replay);
-+            } else {
-+                replay = run_step_graph(key, true);
-+            }
++            const model::GraphCaptureResult replay =
++                split_ple
++                    ? run_split_ple_graph(key, true, tok_span, perf::state().spec_graph)
++                    : run_step_graph(key, !state_->has_ple || ple_uva);
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
+                 drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
+             }
 diff --git a/src/models/qwen4/state.cpp b/src/models/qwen4/state.cpp
-index d5c6fd5..4912936 100644
+index 0d121dc..39001fe 100644
 --- a/src/models/qwen4/state.cpp
 +++ b/src/models/qwen4/state.cpp
-@@ -7,2 +7,3 @@
+@@ -5,6 +5,7 @@
+ #include "core/check.h"
+ #include "core/cuda_check.h"
  #include "core/math.h"
 +#include "core/os.h"
  #include "core/perf.h"
-@@ -498,2 +499,9 @@ void Qwen4Runtime::allocate_batch_state(const PoolConfig& cfg) {
+ #include "kernels/attn/gqa_qsa.h"
+ #include "kernels/dense/dense.h"
+@@ -89,6 +90,9 @@ BatchSpec Qwen4Runtime::batch_spec() const noexcept {
+     s.checkpoint_bytes = s.slot_state_bytes > (sampler_slot_b + bt_b)
+                              ? (s.slot_state_bytes - sampler_slot_b - bt_b)
+                              : 0;
++    if (kv::is_sealed(state_->kv_fmt) && env::flag("SEPPIA_PROMPT_LOGITS").value_or(false)) {
++        s.checkpoint_bytes += static_cast<std::size_t>(model_.vocab_size) * sizeof(float);
++    }
+     s.max_neural_spec_slots =
+         (drafter_ != nullptr) ? std::min(s.max_slots, drafter_->slot_caps().max_neural_slots) : 0;
+     s.max_suffix_spec_slots = k_max_active_slots;
+@@ -451,6 +455,16 @@ void Qwen4Runtime::allocate_batch_state(const PoolConfig& cfg) {
+             b, static_cast<std::size_t>(max_rows) * static_cast<std::size_t>(model_.vocab_size) *
+                    sizeof(float),
              k_align);
 +        const bool keep_logits = state_->checkpoint_slots > 0 && kv::is_sealed(state_->kv_fmt) &&
 +                                 env::flag("SEPPIA_PROMPT_LOGITS").value_or(false);
-+        const std::size_t o_prompt = keep_logits
-+            ? model::bump_offset(b, static_cast<std::size_t>(state_->checkpoint_slots) *
-+                                        static_cast<std::size_t>(model_.vocab_size) * sizeof(float),
-+                                 k_align)
-+            : 0;
++        const std::size_t o_prompt =
++            keep_logits
++                ? model::bump_offset(b,
++                                     static_cast<std::size_t>(state_->checkpoint_slots) *
++                                         static_cast<std::size_t>(model_.vocab_size) *
++                                         sizeof(float),
++                                     k_align)
++                : 0;
          const std::size_t taps_b =
-@@ -517,2 +525,4 @@ void Qwen4Runtime::allocate_batch_state(const PoolConfig& cfg) {
+             num_taps_ > 0 ? static_cast<std::size_t>(max_rows) *
+                                 static_cast<std::size_t>(num_taps_) *
+@@ -470,6 +484,8 @@ void Qwen4Runtime::allocate_batch_state(const PoolConfig& cfg) {
+                 ? reinterpret_cast<__nv_bfloat16*>(state_->slot_meta_arena.at(o_emb))
+                 : nullptr;
          state_->dev_batch_logits = reinterpret_cast<float*>(state_->slot_meta_arena.at(o_logits));
 +        state_->dev_prompt_logits =
 +            keep_logits ? reinterpret_cast<float*>(state_->slot_meta_arena.at(o_prompt)) : nullptr;
          state_->dev_batch_taps =
-@@ -760,2 +770,29 @@ void Qwen4Runtime::set_slot_modifiers(int32_t slot_id, const Sampling& sampling,
+             taps_b > 0 ? reinterpret_cast<uint16_t*>(state_->slot_meta_arena.at(o_taps)) : nullptr;
+         CUDA_CHECK(cudaMemsetAsync(state_->dev_block_tables, 0,
+@@ -714,6 +730,36 @@ void Qwen4Runtime::set_slot_modifiers(int32_t slot_id, const Sampling& sampling,
+     state_->batch_sampler.set_slot_modifiers(slot_id, sampling, history_tokens, stream_.get());
+ }
  
 +bool Qwen4Runtime::supports_prompt_logits() const noexcept {
 +    return state_->dev_prompt_logits != nullptr;
 +}
 +
 +void Qwen4Runtime::save_prompt_logits(int32_t checkpoint_id, const float* logits) {
-+    SEPPIA_CHECK(supports_prompt_logits() && logits != nullptr && checkpoint_id >= 0 &&
-+                     checkpoint_id < state_->checkpoint_slots,
-+                 "qwen4: invalid prompt logits save");
-+    const auto vocab = static_cast<std::size_t>(model_.vocab_size);
-+    float* dst = state_->dev_prompt_logits + static_cast<std::size_t>(checkpoint_id) * vocab;
-+    CUDA_CHECK(cudaMemcpyAsync(dst, logits, vocab * sizeof(float), cudaMemcpyDeviceToDevice,
-+                               stream_.get()));
++    if (state_->dev_prompt_logits == nullptr || logits == nullptr) return;
++    SEPPIA_CHECK(checkpoint_id >= 0 && checkpoint_id < state_->checkpoint_slots,
++                 "qwen4::save_prompt_logits: checkpoint_id out of range");
++    const std::size_t bytes = static_cast<std::size_t>(model_.vocab_size) * sizeof(float);
++    float* dst = state_->dev_prompt_logits +
++                 static_cast<std::size_t>(checkpoint_id) * static_cast<std::size_t>(model_.vocab_size);
++    CUDA_CHECK(cudaMemcpyAsync(dst, logits, bytes, cudaMemcpyDeviceToDevice, stream_.get()));
 +}
 +
 +const float* Qwen4Runtime::restore_prompt_logits(int32_t checkpoint_id, int32_t slot_id) {
-+    SEPPIA_CHECK(supports_prompt_logits() && checkpoint_id >= 0 &&
-+                     checkpoint_id < state_->checkpoint_slots && slot_id >= 0 &&
-+                     slot_id < state_->max_slots && slot_id < state_->batch_logits_rows,
-+                 "qwen4: invalid prompt logits restore");
-+    const auto vocab = static_cast<std::size_t>(model_.vocab_size);
-+    const float* src = state_->dev_prompt_logits + static_cast<std::size_t>(checkpoint_id) * vocab;
-+    float* dst = state_->dev_batch_logits + static_cast<std::size_t>(slot_id) * vocab;
-+    CUDA_CHECK(cudaMemcpyAsync(dst, src, vocab * sizeof(float), cudaMemcpyDeviceToDevice,
-+                               stream_.get()));
++    if (state_->dev_prompt_logits == nullptr || state_->dev_batch_logits == nullptr) return nullptr;
++    SEPPIA_CHECK(checkpoint_id >= 0 && checkpoint_id < state_->checkpoint_slots,
++                 "qwen4::restore_prompt_logits: checkpoint_id out of range");
++    SEPPIA_CHECK(slot_id >= 0 && slot_id < state_->batch_logits_rows,
++                 "qwen4::restore_prompt_logits: slot_id out of range");
++    const std::size_t bytes = static_cast<std::size_t>(model_.vocab_size) * sizeof(float);
++    const float* src = state_->dev_prompt_logits +
++                       static_cast<std::size_t>(checkpoint_id) *
++                           static_cast<std::size_t>(model_.vocab_size);
++    float* dst = state_->dev_batch_logits +
++                 static_cast<std::size_t>(slot_id) * static_cast<std::size_t>(model_.vocab_size);
++    CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToDevice, stream_.get()));
 +    return dst;
 +}
 +
  void Qwen4Runtime::copy_slot(SlotRef dst_ref, SlotRef src_ref) {
+     const int dst = resolve_phys_slot(*state_, dst_ref);
+     const int src = resolve_phys_slot(*state_, src_ref);
 diff --git a/src/nn/linear.cpp b/src/nn/linear.cpp
-index 2533037..bd4404a 100644
+index 9f89db8..853242a 100644
 --- a/src/nn/linear.cpp
 +++ b/src/nn/linear.cpp
-@@ -5,2 +5,3 @@
+@@ -3,6 +3,7 @@
+ #include "core/check.h"
+ #include "core/cuda_check.h"
  #include "core/math.h"
 +#include "core/os.h"
  #include "core/perf.h"
-@@ -145,3 +146,5 @@ LinearPath pick_linear_path(const weights::Dense& w, int step, const gpu::Facts&
+ #include "kernels/dense/dense.h"
+ #include "kernels/norm/norm.h"
+@@ -735,7 +736,10 @@ LinearPath pick_linear_path(const weights::Dense& w, int step, const gpu::Facts&
+         return LinearPath::small_gemm_q8;
      }
--    if (!facts.has_fp8 && kernels::dense::supports_q8_tc_gemm(w, step, facts)) {
+     if (can_prefill_fp8_dequant(*mw, step, facts)) return LinearPath::fp8_dequant;
+-    if (kernels::dense::supports_q8_tc_gemm(*mw, step, facts)) return LinearPath::q8_tc;
 +    static const bool short_bf16 = env::flag("SEPPIA_ORIN_Q8_BF16").value_or(false);
-+    if (!facts.has_fp8 && !(short_bf16 && step < 128) &&
-+        kernels::dense::supports_q8_tc_gemm(w, step, facts)) {
-         return LinearPath::q8_tc;
-@@ -679,3 +682,3 @@ QuantAct prepare_quant_act(Ctx& c, Tensor<const __nv_bfloat16> x,
-     const bool allow_small =
--        facts.cc_major >= 8 && x.rows <= kernels::dense::k_small_gemm_max_m && (x.cols & 255) == 0;
-+        facts.cc_major >= 8 && x.rows <= kernels::dense::small_gemm_limit() && (x.cols & 255) == 0;
- 
-diff --git a/tests/cpu/models_kv_pool.cpp b/tests/cpu/models_kv_pool.cpp
-index 7c8fbaf..98f73d9 100644
---- a/tests/cpu/models_kv_pool.cpp
-+++ b/tests/cpu/models_kv_pool.cpp
-@@ -449,2 +449,25 @@ void test_32k_radix_lookup_latency() {
++    if (!(short_bf16 && step < 128) && kernels::dense::supports_q8_tc_gemm(*mw, step, facts)) {
++        return LinearPath::q8_tc;
++    }
+     if (facts.cc_major >= 8 && step >= 128 && can_w8a8_linear(*mw)) return LinearPath::w8a8;
+     return LinearPath::bf16_dequant;
+ }
+diff --git a/tests/cpu/models/kv_pool.cpp b/tests/cpu/models/kv_pool.cpp
+index dc1a042..43603c6 100644
+--- a/tests/cpu/models/kv_pool.cpp
++++ b/tests/cpu/models/kv_pool.cpp
+@@ -1279,6 +1279,76 @@ void test_checkpoint_ancestry_ladder_and_evict_queue_skip() {
+     }
+ }
  
 +void test_long_radix_mismatch_boundaries() {
 +    KvPoolConfig cfg{};
++    cfg.max_slots = 2;
 +    cfg.page_tokens = 16;
-+    cfg.min_prefix_align_tokens = 16;
-+    cfg.max_slots = 4;
-+    cfg.reserved_max_pages = 256;
-+    cfg.mapped_pages = 256;
-+    cfg.grow_step_pages = 256;
++    cfg.reserved_max_pages = 128;
++    cfg.mapped_pages = 128;
++    cfg.isolation = tier::CacheIsolation::tenant;
 +    KvPool pool(cfg);
-+    const auto cached = make_tokens(3136, 10000);
-+    insert_prompt(pool, 1, cached);
-+    auto query = cached;
-+    query.push_back(42);
-+    for (int i : {0, 15, 16, 17, 1039, 1040, 1041, 2063, 2064, 3087, 3088, 3135}) {
-+        query[i] ^= 1;
-+        const auto match = pool.match_prefix(query);
-+        SEPPIA_TEST_EQ(match.reused_tokens, (i / cfg.page_tokens) * cfg.page_tokens);
-+        query[i] ^= 1;
++    std::vector<int32_t> base(256);
++    for (int i = 0; i < 256; ++i) base[static_cast<std::size_t>(i)] = 1000 + i;
++    const int32_t s0 = pool.admit_slot(1, {}, 16, 1);
++    SEPPIA_TEST_CHECK(s0 >= 0);
++    (void)pool.seal_pages(s0, base);
++    pool.release_slot(s0);
++    for (int mismatch_pos : {0, 15, 16, 17, 127, 128, 240, 255}) {
++        std::vector<int32_t> probe = base;
++        probe[static_cast<std::size_t>(mismatch_pos)] ^= 0x5555;
++        const KvMatchResult m = pool.match_prefix(probe, {}, 1);
++        const int expected_pages = mismatch_pos / cfg.page_tokens;
++        SEPPIA_TEST_EQ(m.reused_tokens, expected_pages * cfg.page_tokens);
 +    }
-+    SEPPIA_TEST_EQ(pool.match_prefix(query).reused_tokens, 3136);
 +    pool.verify_invariants();
 +}
 +
- void test_64_active_slots_and_preferred_slot() {
-@@ -931,2 +954,47 @@ void test_tier_index_longest_prefix_isolation_and_tsan_hammer() {
- 
 +void test_sealed_prompt_logits() {
 +    KvPoolConfig cfg{};
 +    cfg.max_slots = 2;
-+    cfg.reserved_max_pages = cfg.mapped_pages = 256;
-+    cfg.checkpoint_slots = 2;
-+    cfg.branch_mode = models::BranchMode::checkpointed;
-+    cfg.isolation = tier::CacheIsolation::tenant;
++    cfg.page_tokens = 16;
++    cfg.reserved_max_pages = 64;
++    cfg.mapped_pages = 64;
 +    cfg.kv_format = kv::Format::seal4;
-+    for (int n : {17, 31, 32, 47, 63, 64, 65, 511, 512, 513, 527, 1033}) {
-+        KvPool pool(cfg);
-+        auto prompt = make_tokens(n);
-+        const int pages = math::ceil_div(n, cfg.page_tokens);
-+        const auto slot = pool.admit_slot(1, {}, pages, 91);
-+        SEPPIA_TEST_CHECK(slot >= 0);
-+        (void)pool.seal_pages(slot, prompt);
-+        const auto ck = pool.attach_checkpoint(slot, prompt, {}, false, true);
-+        SEPPIA_TEST_CHECK(ck.is_newly_attached);
-+        pool.release_slot(slot);
-+        pool.verify_invariants();
-+        SEPPIA_TEST_EQ(pool.match_prefix(prompt, {}, 91).reused_tokens, 0);
-+        SEPPIA_TEST_EQ(pool.match_prefix(prompt, {}, 92, true).reused_tokens, 0);
-+        const auto hit = pool.match_prefix(prompt, {}, 91, true);
-+        SEPPIA_TEST_EQ(hit.reused_tokens, n);
-+        SEPPIA_TEST_EQ(hit.checkpoint_slot, ck.checkpoint_slot);
-+        SEPPIA_TEST_EQ(static_cast<int>(hit.page_ids.size() + hit.checkpoint_tail_pages.size()),
-+                       pages);
-+        const auto copy = pool.admit_slot(2, hit, 1, 91);
-+        SEPPIA_TEST_CHECK(copy >= 0);
-+        const auto ids = pool.slot_pages(copy);
-+        for (std::size_t i = 0; i < hit.checkpoint_tail_pages.size(); ++i) {
-+            SEPPIA_TEST_CHECK(ids[hit.page_ids.size() + i] != hit.checkpoint_tail_pages[i]);
-+        }
-+        pool.release_slot(copy);
-+        prompt.push_back(3);
-+        SEPPIA_TEST_EQ(pool.match_prefix(prompt, {}, 91).reused_tokens, n);
-+        prompt.pop_back();
-+        ++prompt.back();
-+        SEPPIA_TEST_EQ(pool.match_prefix(prompt, {}, 91, true).reused_tokens, 0);
-+        pool.discard_sealed_checkpoint(ck.checkpoint_slot);
-+        --prompt.back();
-+        SEPPIA_TEST_EQ(pool.match_prefix(prompt, {}, 91, true).reused_tokens, 0);
-+        pool.verify_invariants();
++    cfg.checkpoint_slots = 4;
++    cfg.isolation = tier::CacheIsolation::tenant;
++    KvPool pool(cfg);
++
++    std::vector<int32_t> prompt(53);
++    for (int i = 0; i < 53; ++i) prompt[static_cast<std::size_t>(i)] = 2000 + i;
++    const int32_t s0 = pool.admit_slot(1, {}, 4, 7);
++    SEPPIA_TEST_CHECK(s0 >= 0);
++    (void)pool.seal_pages(s0, std::span<const int32_t>(prompt.data(), 48));
++    const auto ck = pool.attach_checkpoint(s0, prompt, {}, false, false, true);
++    SEPPIA_TEST_CHECK(ck.checkpoint_slot >= 0);
++    SEPPIA_TEST_CHECK(ck.is_newly_attached);
++    SEPPIA_TEST_CHECK(ck.needs_logits_save);
++    pool.release_slot(s0);
++
++    // Exact match with allow_full_prompt=true hits all 53 tokens.
++    const KvMatchResult full_hit = pool.match_prefix(prompt, {}, 7, true);
++    SEPPIA_TEST_EQ(full_hit.reused_tokens, 53);
++    SEPPIA_TEST_EQ(full_hit.checkpoint_slot, ck.checkpoint_slot);
++
++    // Exact match with allow_full_prompt=false must NOT hit full prompt.
++    const KvMatchResult no_full = pool.match_prefix(prompt, {}, 7, false);
++    SEPPIA_TEST_CHECK(no_full.reused_tokens < 53);
++
++    // Longer prompt sharing the 53-token non-page-aligned prefix must NOT reuse unaligned 53 tokens.
++    std::vector<int32_t> extended = prompt;
++    extended.push_back(9999);
++    const KvMatchResult ext_hit = pool.match_prefix(extended, {}, 7, true);
++    SEPPIA_TEST_CHECK((ext_hit.reused_tokens % cfg.page_tokens) == 0);
++    SEPPIA_TEST_CHECK(ext_hit.reused_tokens <= 48);
++
++    // Non-page-aligned checkpoint must not appear in unparked branches.
++    const auto branches = pool.recent_unparked_branches(16, 16);
++    for (const auto& b : branches) {
++        SEPPIA_TEST_EQ(static_cast<int>(b.tokens.size()) % cfg.page_tokens, 0);
 +    }
++    pool.verify_invariants();
 +}
 +
- void test_checkpoint_lifecycle_all_kv_formats() {
-@@ -1049,2 +1117,3 @@ int main() {
-         test_32k_radix_lookup_latency();
-+        test_long_radix_mismatch_boundaries();
-         test_64_active_slots_and_preferred_slot();
-@@ -1055,2 +1124,3 @@ int main() {
+ }  // namespace
+ 
+ int main() {
+@@ -1296,6 +1366,8 @@ int main() {
+         test_concurrent_readers_and_writers_tsan();
+         test_cold_tier_radix_index_and_recent_branches();
          test_tier_index_longest_prefix_isolation_and_tsan_hammer();
++        test_long_radix_mismatch_boundaries();
 +        test_sealed_prompt_logits();
          test_checkpoint_lifecycle_all_kv_formats();
-diff --git a/tests/cpu/weights_policy.cpp b/tests/cpu/weights_policy.cpp
-index a05a714..7b03b0d 100644
---- a/tests/cpu/weights_policy.cpp
-+++ b/tests/cpu/weights_policy.cpp
-@@ -345,5 +345,7 @@ int main() {
+         test_checkpoint_ancestry_ladder_and_evict_queue_skip();
+     });
+diff --git a/tests/cpu/weights/policy.cpp b/tests/cpu/weights/policy.cpp
+index 0ab6818..6aea15a 100644
+--- a/tests/cpu/weights/policy.cpp
++++ b/tests/cpu/weights/policy.cpp
+@@ -647,9 +647,13 @@ int main() {
+                                         const kernels::S8tcU32x2 lp =
+                                             kernels::moe_s8tc_ql_sub(tile.ql, sub, gid * 4 + gth);
                                          const uint32_t got = hi ? lp.y : lp.x;
 -                                        uint32_t exp = 0;
 -                                        std::memcpy(&exp, o_blk + 8 + sub * 16 + gth * 4, 4);
 -                                        SEPPIA_TEST_EQ(got, exp);
 +                                        for (int i = 0; i < 4; ++i) {
-+                                            const uint32_t v = o_blk[8 + sub * 16 + gth * 4 + i];
-+                                            SEPPIA_TEST_EQ((got >> (4 * i)) & 15u, v & 15u);
-+                                            SEPPIA_TEST_EQ((got >> (16 + 4 * i)) & 15u, v >> 4);
++                                            const uint8_t v = o_blk[8 + sub * 16 + gth * 4 + i];
++                                            SEPPIA_TEST_EQ((got >> (4 * i)) & 15u,
++                                                           static_cast<uint32_t>(v & 15u));
++                                            SEPPIA_TEST_EQ((got >> (16 + 4 * i)) & 15u,
++                                                           static_cast<uint32_t>(v >> 4));
 +                                        }
                                      }
+                                 }
+                             }

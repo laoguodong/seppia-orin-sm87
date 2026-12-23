@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.8.0-orin1 本机推理示例
+Description=Seppia v0.8.3-orin1 本机推理示例
 After=network-online.target
 
 [Service]
@@ -10,14 +10,10 @@ Environment=HOME=/var/lib/llm/seppia
 Environment=MALLOC_ARENA_MAX=2
 Environment=MALLOC_MMAP_THRESHOLD_=131072
 Environment=LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64
-Environment=SEPPIA_BATCH_PLE_OVERLAP=1
-Environment=SEPPIA_DFLASH2_SEGMENTS=0
-Environment=SEPPIA_DFLASH2_C0_RATIO=0.70
-Environment=SEPPIA_DFLASH2_STEP_COST=0.14
+Environment=SEPPIA_BATCH_PLE_GRAPH=1
 Environment=SEPPIA_DRAFT_TOKENS=5
 Environment=SEPPIA_MAX_BATCH=12
 Environment=SEPPIA_PROMPT_LOGITS=1
-Environment=SEPPIA_ORIN_SMALL_GEMM=1
 Environment=SEPPIA_ORIN_Q8_BF16=0
 Environment=SEPPIA_ORIN_HC_CACHE=1
 Environment=SEPPIA_ORIN_WARM_VERIFY=1
