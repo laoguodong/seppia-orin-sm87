@@ -252,6 +252,103 @@ index 95b41c2..15054b4 100644
 -    SEPPIA_CHECK(m > 0 && m <= k_small_gemm_max_m && cols > 0 && (cols & 255) == 0,
 +    SEPPIA_CHECK(m > 0 && m <= small_gemm_limit() && cols > 0 && (cols & 255) == 0,
                   "dense::prepare_small_gemm_q8: invalid shape");
+diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
+index 67e2402..caa76f0 100644
+--- a/src/kernels/moe/s8tc_up.cu
++++ b/src/kernels/moe/s8tc_up.cu
+@@ -364,4 +364,31 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
+ 
++template <l2::Evict E>
++__device__ __forceinline__ void moe_up_iq4_single(
++    const uint8_t* w_strip, const uint32_t* x_qs, const float2* x_ds, int tok, int n_x_blks,
++    int sb_begin, int sb_end, int lane, float (&acc)[4]) {
++    constexpr auto fmt = ExpertFormat::iq4_xs;
++    constexpr auto tile_bytes = moe_s8tc_tile_bytes(fmt);
++    const int gth = lane & 3;
++#pragma unroll 1
++    for (int sb = sb_begin; sb < sb_end; ++sb) {
++        const int base = tok * n_x_blks + sb * 8;
++        const uint32_t lo = pdl_ro_u32(x_qs + base * 8 + lane);
++        const uint32_t hi = pdl_ro_u32(x_qs + base * 8 + lane + 32);
++        const float scale = pdl_ro_f32x2(x_ds + base + (lane & 7)).x;
++        auto load_b = [&](int blk, uint32_t& b0, uint32_t& b1) {
++            const int src = (blk & 3) * 8 + gth;
++            const uint32_t word = (blk & 4) ? hi : lo;
++            b0 = __shfl_sync(0xffffffffu, word, src);
++            b1 = __shfl_sync(0xffffffffu, word, src + 4);
++        };
++        auto load_ds = [&](int blk, float2& xd0, float2&) {
++            xd0.x = __shfl_sync(0xffffffffu, scale, blk & 7);
++        };
++        s8tc_mma_tile_sb<fmt, true, E>(w_strip + static_cast<std::size_t>(sb) * tile_bytes, sb,
++                                        lane, lane >> 2, load_b, load_ds, acc);
++    }
++}
++
+ template <ExpertFormat k_fmt, bool k_split, bool k_softcap, bool k_emit_q8, bool k_fuse_wl,
+-          int MaxBT, int KWarps, l2::Evict E>
++          int MaxBT, int KWarps, l2::Evict E, bool Single = false, bool Redux = false>
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+@@ -504,3 +531,12 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+         if (warp_valid) {
+-            if constexpr (MaxBT == 2) {
++            if constexpr (Single) {
++                static_assert(MaxBT == 1 && k_fmt == ExpertFormat::iq4_xs);
++                if (m_chunk == 1) {
++                    moe_up_iq4_single<E>(w_strip, x_qs, x_ds, s_tok[0], n_x_blks, sb_begin,
++                                         sb_end, lane, acc[0]);
++                } else {
++                    moe_up_run_sb<k_fmt, 1, true, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
++                                                     sb_begin, sb_end, lane, gid, gth, acc);
++                }
++            } else if constexpr (MaxBT == 2) {
+                 if (has_bt1) {
+@@ -594,5 +630,12 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+                     int sum_q = q;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
++                    if constexpr (Redux) {
++                        sum_q = __reduce_add_sync(0xffffffffu, q);
++                    } else
++#endif
++                    {
+ #pragma unroll
+-                    for (int off = 16; off > 0; off >>= 1) {
+-                        sum_q += __shfl_xor_sync(0xFFFFFFFFu, sum_q, off);
++                        for (int off = 16; off > 0; off >>= 1) {
++                            sum_q += __shfl_xor_sync(0xFFFFFFFFu, sum_q, off);
++                        }
+                     }
+@@ -924,3 +967,4 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
+ 
+-template <ExpertFormat k_fmt, bool k_emit_q8, bool k_fuse_wl, int MaxBT, int KWarps = 2>
++template <ExpertFormat k_fmt, bool k_emit_q8, bool k_fuse_wl, int MaxBT, int KWarps = 2,
++          bool Single = false, bool Redux = false>
+ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, const uint32_t* x_qs,
+@@ -942,3 +986,3 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
+                 moe_up_s8tc_persistent_kernel<k_fmt, k_sp, k_sc, k_emit_q8, k_fuse_wl, MaxBT,
+-                                              KWarps, k_ev>;
++                                              KWarps, k_ev, Single, Redux>;
+             CUDA_CHECK(pdl_launch(k_fn, grid, dim3(KWarps * 128), 0, stream, enable_pdl, s.wl, idx,
+@@ -1048,2 +1092,19 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+         constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
++        if constexpr (k_f == ExpertFormat::iq4_xs) {
++            static const int mode = env::integer_or("SEPPIA_ORIN_IQ4_UP", 0);
++            if (mode >= 1 && mode <= 3 && skip_fuse_wl && policy.cc == 87 && m <= 8 &&
++                shape.hidden == 2048 && shape.inter == 512 && shape.top_k == 8 &&
++                policy.sms > 0 && policy.sms <= 32 && nslots >= 16 && shape.experts >= 16) {
++                const auto launch = [&]<bool Single, bool Redux>() {
++                    launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, false, 1, 2, Single,
++                                                 Redux>(
++                        s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act,
++                        policy.l2_evict_first, policy.pdl, shape, nullptr, delta_gu, stream);
++                };
++                if (mode == 1) launch.template operator()<true, false>();
++                if (mode == 2) launch.template operator()<false, true>();
++                if (mode == 3) launch.template operator()<true, true>();
++                return;
++            }
++        }
+         if (skip_fuse_wl) {
 diff --git a/src/models/common/dflash2.cpp b/src/models/common/dflash2.cpp
 index 4303110..15e997a 100644
 --- a/src/models/common/dflash2.cpp

@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.8.0-orin1 Quant Mind Uncensored Agent draft example
+Description=Seppia v0.8.0-orin1 使用 Quant Mind Uncensored Agent 草稿模型的推理示例
 After=network-online.target
 
 [Service]

@@ -39,6 +39,9 @@ pack() (
     chmod 0755 "$stage/$root"
     install -m 0755 -- "$1" "$stage/$binary"
     install -m 0644 -- "$repo/deploy/seppia-serve.service" "$stage/$root/deploy/"
+    install -m 0644 -- "$repo/deploy/seppia-serve-quant-mind.service" "$stage/$root/deploy/"
+    install -m 0644 -- "$repo/deploy/seppia-serve-swift.service" "$stage/$root/deploy/"
+    install -m 0644 -- "$repo/deploy/seppia-serve-quant-mind-iq4.service" "$stage/$root/deploy/"
     install -m 0644 -- "$repo/docs/BENCH_V080.md" "$stage/$root/docs/"
     install -m 0644 -- "$repo/BASE_COMMIT.txt" "$repo/README.md" "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.txt" "$stage/$root/"
 

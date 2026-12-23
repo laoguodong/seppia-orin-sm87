@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.8.0-orin1 local inference example
+Description=Seppia v0.8.0-orin1 本机推理示例
 After=network-online.target
 
 [Service]

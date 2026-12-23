@@ -1,131 +1,194 @@
-## Seppia v0.8.0-orin1 for NVIDIA Orin
+# Seppia v0.8 在 NVIDIA Orin 上的实机测试
 
-Linux AArch64, SM 8.7, CUDA 12.2, Ubuntu 20.04 ABI. Modified Seppia under **Business Source License 1.1**. See LICENSE and THIRD_PARTY_NOTICES.txt in the archive. Model weights are separate.
+测试平台为 32 GB Orin，系统环境为 Linux AArch64、SM 8.7、CUDA 12.2 和 Ubuntu 20.04 ABI。程序按 [Business Source License 1.1](../LICENSE) 分发，另见[第三方声明](../THIRD_PARTY_NOTICES.txt)。模型权重需单独准备。
 
-This build fixes inconsistent greedy output across engine restarts caused by the memory budget for the pruned output head. It also improves DFlash2 Q4 shortlist handling, overlaps Direct PLE reads with compute and restores prompt logits on eligible full text cache hits. Use the supplied service example to enable the measured settings. Adjust paths, permissions and memory budgets for your board.
+## 如何读这些结果
 
-### Single-request results
+- **正式测试** 关注单请求解码速度、热请求总耗时和长输入首 token 延迟。对照表中每格的斜线左侧为同期 v0.7 对照，右侧为对应的 v0.8 配置。速度越高越好，耗时越低越好。
+- **中位数** 给每个请求相同的权重。**总吞吐** 为所有请求扣除各自首 token 后的生成量之和除以服务端解码耗时之和。两种指标可能给出不同结论。
+- **一致性** 按相同版本、相同配置检查跨进程回复。跨版本使用独立质量题对照，v0.7 与 v0.8 的文本可能不同。32 道本地题只能用于回归检查。
+- **补充测试** 使用 12 项中英文任务，分别统计两次冷请求和对应的热请求。开放题只用于计时和复现检查。单项峰值不能代表持续解码速度。
 
-Two independent four-round comparisons with the same Qwen4 35B A3B weights on one 32 GB Orin. The first value in each cell is the existing v0.7.0 binary. The second is v0.8.0-orin1.
+<a id="iq4_xs-expert-optimization"></a>
+## 主分支的 IQ4_XS 专家计算优化
 
-| Run | Decode, tokens/s | Warm replay, ms | 144066-token first token, s |
+[服务模板](../deploy/seppia-serve-quant-mind-iq4.service) 在 [Quant Mind 配置](#quant-mind-uncensored-agent-profile) 上增加 `SEPPIA_ORIN_IQ4_UP=3`。该开关适用于 SM87、验证行数 2 至 8、隐藏层宽度 2048、专家宽度 512、每个 token 选择 8 个专家的路径。仅有一行选中某个专家时，同一线程束的线程共享输入读取。内核还在线程束内对量化结果做整数求和，保留全部 8 个专家、原权重和浮点累加顺序。设为 `0` 可恢复原路径。原始 v0.8.0-orin1 程序不含这一改动。
+
+### 分项验证
+
+同一程序按 `0, 1, 2, 3, 3, 2, 1, 0` 的模式顺序启动 8 个独立进程，每个进程运行相同的 40 个请求。全部 320 条结果的回复内容、生成长度、结束原因、缓存 token 数、接受的草稿 token 数和推测轮数均与参考结果一致。
+
+| 模式 | 启用的优化 | 正序解码中位数变化 | 逆序解码中位数变化 |
+|---|---|---:|---:|
+| 0 | 原路径 | 基准 | 基准 |
+| 1 | 共享输入读取 | +1.68% | +1.68% |
+| 2 | 线程束整数求和 | +0.20% | −0.08% |
+| 3 | 同时启用两项 | +1.75% | +1.62% |
+
+模式 2 单独使用时没有稳定收益。正式复测使用模式 3。
+
+### 两次独立复测
+
+| 测试 | 解码中位数（tok/s） | 热请求中位数（ms） | 长输入首 token 中位数（秒） |
 |---|---:|---:|---:|
-| 1 | 71.487 / 72.665 | 415.86 / 406.12 | 80.21 / 77.65 |
-| 2 | 71.455 / 72.670 | 415.60 / 406.12 | 80.25 / 77.57 |
-| Pooled median | 71.462 / 72.670 | 415.86 / 406.12 | 80.21 / 77.59 |
+| 第一次 | 71.520 / 77.804 | 415.51 / 368.93 | 80.219 / 77.598 |
+| 第二次 | 71.522 / 77.716 | 416.38 / 369.15 | 80.232 / 77.621 |
+| 合并 | 71.522 / 77.761 | 415.75 / 368.94 | 80.219 / 77.598 |
 
-Median decode improved by 1.69% and median warm replay time fell by 2.34%. One local exact-answer regression set scored 22/32 versus 21/32, retaining all previously solved questions. All 108 paired responses within each version reproduced across independent runs, including length and stop reason. Answers may differ between versions.
+两次合并后，单请求解码中位数提高 **8.72%**，总吞吐为 72.38 / 76.22 tok/s。与此前的 v0.8 Quant Mind 相比，中位数从 76.50 升至 **77.76 tok/s**，提高 **1.64%**。热请求从 374.33 降至 368.94 ms，长输入首 token 延迟基本持平。两次正式测试都没有达到 100 tok/s。
 
-A separate set of 12 English and Chinese tasks with 128 generated tokens measured 77.92 / 82.04 tokens/s and 1542.10 / 1484.10 ms for warm replay. Each version restored all 24 warm prompts. Short-prompt prefill alone took 1.20 / 3.28 ms. These are workload-specific results.
+每次 108 条回复的输入、回复哈希、生成长度、结束原因和缓存计数均与此前的 v0.8 Quant Mind 一致。两道检索题的内部草稿接受数或推测轮数曾有变化，答案相同。四次质量检查均为 22/32，v0.7 四次均为 21/32。v0.7 答对的题全部保留。每次 44 条性能请求中有 39 条的两版回复不同。
 
-### Verification
+[实测构建 51218425402](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51218425402) 使用下列源码。构建产物请按各自附带的校验文件核验。
 
-The executable is byte-identical to the one tested from [CI run 51071259056](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51071259056). The distribution includes updated release metadata, notices and a loopback-only service example. Verify the archive and extracted executable with the supplied checksums.
+- 基线提交 `aee8a5e096a60905b04a8b45b424621ada2ba3cf`
+- 实测可执行文件 SHA-256 为 `3b66fc896231e08cdc504514a06055f2bfc48670878bc7bfadf544e22e27c4a4`
+- 含 Git 文件头的完整补丁 SHA-256 为 `bbf28562e7ff0f2ec5f96fd4a3b7ae2694fc65cc1d193a7c04097f7b8ab4d7f6`
 
-- Executable SHA-256 `5043e2769369c62627cb51df24e9b39097420f6cd3ddb9705f9ecf11170155ad`
-- Base source `aee8a5e096a60905b04a8b45b424621ada2ba3cf`
-- Patch SHA-256 `d6ef3a09bd41ec81fbf20bda14d5a6a7ce6c7fe4c9eae8ab0a29bb97f1428465`
+### 中英文短输入复测
 
-### Quant Mind Uncensored Agent profile
+两组均完整命中 24/24 次热请求，冷、热回复和跨进程回复各有 24/24 对一致。优化后的 48 条回复也与此前的 v0.8 Quant Mind 一致。
 
-Use [the service example](../deploy/seppia-serve-quant-mind.service) with the [pinned draft checkpoint](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50). Check the files before launch. The model.safetensors SHA-256 is `8cee149f1f954958cba8750652266c45e9f6e18d73b5f0606b650bde41ac1255` and the config.json SHA-256 is `62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f`. The preset uses the prefix shortlist, draft cap 7, step cost 0.20 and C0 ratio 0.72. Both arms retained the same target weights, context limit and Seal4 KV format.
-
-| Four-round comparison | Paired v0.7 | v0.8 + Quant Mind |
+| 指标 | v0.7 | v0.8 + IQ4_XS 优化 |
 |---|---:|---:|
-| Median single-request decode, tokens/s | 71.401 | 76.515 |
-| Pooled decode, tokens/s | 72.35 | 75.07 |
-| Median warm replay, ms | 416.139 | 374.411 |
-| Median first token at 144066 input tokens, s | 80.238 | 77.558 |
-| Exact-answer score in each of two processes | 21/32 | 22/32 |
+| 冷请求解码中位数（tok/s） | 77.97 | 81.63 |
+| 冷请求总吞吐（tok/s） | 82.00 | 82.36 |
+| 热请求耗时中位数（ms） | 1541.57 | 1482.78 |
+| 两次均超过 100 tok/s 的任务数 | 4/12 | 3/12 |
 
-The four candidate round medians were 71.95, 76.82, 78.33 and 76.18 tokens/s. All 12 cold/warm pairs matched and all 32 quality answers reproduced across the two processes. The candidate retained every baseline success. The two engine versions differed on 39 of 44 performance replies. The 7.16% improvement compares request medians. Warm replay time fell by 10.03%.
+| 任务 | v0.7（tok/s） | v0.8 + IQ4_XS 优化（tok/s） |
+|---|---:|---:|
+| 白天看见月亮 | 59.99 / 60.07 | 59.27 / 59.25 |
+| 志愿者欢迎信 | 75.50 / 75.35 | 67.60 / 67.70 |
+| Python 去重 | 103.36 / 103.22 | 93.04 / 93.32 |
+| 图书预约测试 | 72.16 / 72.00 | 82.49 / 82.37 |
+| 包装线工时 | 103.42 / 103.34 | 103.31 / 103.22 |
+| CPU 缓存 | 88.25 / 88.01 | 80.86 / 80.89 |
+| 会议纪要 | 73.03 / 72.91 | 86.88 / 86.84 |
+| 月份 JSON | 165.86 / 165.55 | 155.59 / 155.50 |
+| 步行路线 | 80.68 / 80.44 | 71.46 / 71.37 |
+| 队列和栈 | 105.96 / 105.64 | 103.00 / 102.91 |
+| 收货清单 | 66.52 / 66.32 | 68.24 / 68.19 |
+| 悬疑短篇 | 65.90 / 65.73 | 78.13 / 77.92 |
 
-#### Independent confirmation
+## 原始发布版 v0.8.0-orin1
 
-We repeated all four rounds with fresh processes and identical settings. For each version, all 108 responses matched their counterparts in the first run by prompt, reply hash, completion length and finish reason. This includes 44 performance requests and 64 quality requests. All four candidate quality checks scored 22/32, and all four controls scored 21/32.
+原始版本通过为裁剪后的输出层预留显存，解决了重启后贪心解码结果不一致的问题。该版本还优化了 DFlash2 Q4 候选词处理，让 Direct PLE 读取与 GPU 计算重叠，并在符合条件的纯文本完整缓存命中时恢复 logits。请使用[原始服务模板](../deploy/seppia-serve.service)，按设备调整路径、权限和内存预算。
 
-| Control / candidate | Median decode, tokens/s | Median warm replay, ms | Median long first token, s |
+| 测试 | 解码中位数（tok/s） | 热请求中位数（ms） | 长输入首 token 中位数（秒） |
 |---|---:|---:|---:|
-| First run | 71.401 / 76.515 | 416.14 / 374.41 | 80.238 / 77.558 |
-| Second run | 71.462 / 76.504 | 415.57 / 374.11 | 80.212 / 77.625 |
-| Both runs | 71.462 / 76.504 | 415.92 / 374.33 | 80.233 / 77.580 |
+| 第一次 | 71.487 / 72.665 | 415.86 / 406.12 | 80.21 / 77.65 |
+| 第二次 | 71.455 / 72.670 | 415.60 / 406.12 | 80.25 / 77.57 |
+| 合并 | 71.462 / 72.670 | 415.86 / 406.12 | 80.21 / 77.59 |
 
-Across all 24 decode requests per version the median improved by 7.06%. Pooled throughput was 72.39 / 75.07 tokens/s. Neither run reached 100 tokens/s on this workload.
+解码中位数提高 1.69%，热请求耗时降低 2.34%。本地质量题从 21/32 提高到 22/32，原先答对的题全部保留。每个版本的 108 条回复在两次独立测试中均能复现，长度和结束原因也一致。
 
-#### Quant Mind short-input check
+另测 12 项中英文短输入，输出上限为 128 token。解码中位数为 77.92 / 82.04 tok/s，热请求耗时中位数为 1542.10 / 1484.10 ms。两版均完整恢复 24 次热请求，仅计算短提示的预填充耗时为 1.20 / 3.28 ms。
 
-We repeated the same 12 English and Chinese prompts with an independent v0.7 control. Both arms restored all 24 warm prompts and reproduced all 24 cold/warm and 24 cross-process outputs. The candidate improved the median but had slightly lower throughput when aggregating tokens and time across all cold requests.
+发布包中的可执行文件与[实测构建 51071259056](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51071259056) 逐字节一致。发布时更新了版本信息、声明和仅监听本机的服务示例。
 
-| Short-input measurement | Paired v0.7 | v0.8 + Quant Mind |
+- 可执行文件 SHA-256 为 `5043e2769369c62627cb51df24e9b39097420f6cd3ddb9705f9ecf11170155ad`
+- 基线提交 `aee8a5e096a60905b04a8b45b424621ada2ba3cf`
+- 发布版补丁 SHA-256 为 `d6ef3a09bd41ec81fbf20bda14d5a6a7ce6c7fe4c9eae8ab0a29bb97f1428465`
+
+<a id="quant-mind-uncensored-agent-profile"></a>
+## Quant Mind Uncensored Agent 配置
+
+[服务模板](../deploy/seppia-serve-quant-mind.service) 使用原始发布程序和[固定版本的草稿权重](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50)。启用前缀候选词表，草稿上限为 7，步长成本为 0.20，C0 比例为 0.72。主模型权重、上下文上限和 Seal4 KV 格式保持不变。启动前核对以下 SHA-256。
+
+- `model.safetensors` 为 `8cee149f1f954958cba8750652266c45e9f6e18d73b5f0606b650bde41ac1255`
+- `config.json` 为 `62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f`
+
+首次四轮的解码中位数依次为 71.95、76.82、78.33 和 76.18 tok/s。对照与候选的总吞吐为 72.35 / 75.07 tok/s，热请求中位数为 416.139 / 374.411 ms。解码中位数提高 7.16%，热请求耗时降低 10.03%。12 对冷热请求的回复完全一致，32 道质量题的回复均能跨进程复现。44 个性能请求中有 39 个在两个版本间的回复不同。
+
+<a id="independent-confirmation"></a>
+### 独立复测
+
+用相同参数重启进程，再做四轮。每个版本的 44 条性能回复和 64 条质量回复均与第一次一致，核对了输入、回复哈希、长度和结束原因。四次质量检查均为 21/32 和 22/32，原先答对的题全部保留。
+
+| 测试 | 解码中位数（tok/s） | 热请求中位数（ms） | 长输入首 token 中位数（秒） |
+|---|---:|---:|---:|
+| 第一次 | 71.401 / 76.515 | 416.14 / 374.41 | 80.238 / 77.558 |
+| 第二次 | 71.462 / 76.504 | 415.57 / 374.11 | 80.212 / 77.625 |
+| 合并 | 71.462 / 76.504 | 415.92 / 374.33 | 80.233 / 77.580 |
+
+合并每个版本的 24 个解码请求后，中位数提高 7.06%，总吞吐为 72.39 / 75.07 tok/s。两次正式测试均未达到 100 tok/s。
+
+### Quant Mind 短输入复测
+
+| 指标 | v0.7 | v0.8 + Quant Mind |
 |---|---:|---:|
-| Median cold decode, tokens/s | 77.89 | 80.32 |
-| Pooled cold decode, tokens/s | 81.96 | 81.21 |
-| Median warm replay, ms | 1541.91 | 1508.48 |
-| Tasks above 100 tokens/s in both cold runs | 4/12 | 3/12 |
+| 冷请求解码中位数（tok/s） | 77.89 | 80.32 |
+| 冷请求总吞吐（tok/s） | 81.96 | 81.21 |
+| 热请求耗时中位数（ms） | 1541.91 | 1508.48 |
+| 两次均超过 100 tok/s 的任务数 | 4/12 | 3/12 |
 
-| Task | v0.7 cold runs, tokens/s | Quant Mind cold runs, tokens/s |
+两组的 24 次热请求均完整恢复，冷热和跨进程各 24 对回复均一致。中位数提高，总吞吐略降。
+
+| 任务 | v0.7（tok/s） | Quant Mind（tok/s） |
 |---|---:|---:|
-| Explain daytime moon visibility | 60.01 / 60.15 | 58.71 / 58.61 |
-| Welcome letter | 75.21 / 75.47 | 66.84 / 66.91 |
-| Explain Python deduplication | 103.13 / 103.36 | 91.89 / 91.77 |
-| Reservation form test plan | 72.09 / 71.78 | 81.15 / 81.37 |
-| Packing line arithmetic | 103.49 / 103.26 | 101.46 / 101.56 |
-| Explain CPU caches | 87.89 / 88.18 | 79.49 / 79.45 |
-| Meeting recap | 72.76 / 73.01 | 85.58 / 85.51 |
-| Monthly calendar JSON | 165.38 / 165.88 | 151.91 / 151.51 |
-| Walking itinerary | 80.31 / 80.65 | 70.73 / 70.63 |
-| Compare queue and stack | 105.83 / 105.78 | 101.33 / 101.18 |
-| Receiving checklist | 66.40 / 66.46 | 67.44 / 67.39 |
-| Short mystery | 65.80 / 65.89 | 76.98 / 76.92 |
+| 白天看见月亮 | 60.01 / 60.15 | 58.71 / 58.61 |
+| 志愿者欢迎信 | 75.21 / 75.47 | 66.84 / 66.91 |
+| Python 去重 | 103.13 / 103.36 | 91.89 / 91.77 |
+| 图书预约测试 | 72.09 / 71.78 | 81.15 / 81.37 |
+| 包装线工时 | 103.49 / 103.26 | 101.46 / 101.56 |
+| CPU 缓存 | 87.89 / 88.18 | 79.49 / 79.45 |
+| 会议纪要 | 72.76 / 73.01 | 85.58 / 85.51 |
+| 月份 JSON | 165.38 / 165.88 | 151.91 / 151.51 |
+| 步行路线 | 80.31 / 80.65 | 70.73 / 70.63 |
+| 队列和栈 | 105.83 / 105.78 | 101.33 / 101.18 |
+| 收货清单 | 66.40 / 66.46 | 67.44 / 67.39 |
+| 悬疑短篇 | 65.80 / 65.89 | 76.98 / 76.92 |
 
-### Swift draft profile
+<a id="swift-draft-profile"></a>
+## Swift 草稿配置
 
-The [Orin v0.7 comparison by hkebei](https://github.com/hkebei/seppia-orin-sm87/blob/323dff736645967d802ae4eeab3800b9d328037f/docs/BENCH_V070_ORIN3.md) motivated a separate Swift draft experiment. We retained the same Heretic UD-IQ4_XS target, Q8_K_XL PLE shard, v0.8.0-orin1 engine and 262144 context limit used in our original test. Only the candidate draft weights, maximum draft length and step cost changed from the previous v0.8 profile.
+参考 [hkebei 的 Orin v0.7 对照实验](https://github.com/hkebei/seppia-orin-sm87/blob/323dff736645967d802ae4eeab3800b9d328037f/docs/BENCH_V070_ORIN3.md)，保留 Heretic UD-IQ4_XS 主模型、Q8_K_XL PLE 分片、v0.8.0-orin1 程序和 262144 token 上下文上限。与原始 v0.8 配置相比，仅调整草稿权重、最大草稿长度和步长成本。
 
-| Single-request measurement | Paired v0.7 baseline | v0.8 + Swift |
+[Swift 服务模板](../deploy/seppia-serve-swift.service) 使用[独立下载的草稿权重](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3)。`model.safetensors` 的 SHA-256 为 `0aea4af218fe7d7ce29ec34a4e44e1adc3705f9d53cd366ba6b84e8023a5145e`。设置 `SEPPIA_DRAFT_TOKENS=7`、`SEPPIA_DFLASH2_STEP_COST=0.18`，保留前缀候选词表和 0.70 的 C0 比例。
+
+| 正式测试指标 | v0.7 | v0.8 + Swift |
 |---|---:|---:|
-| Median decode, tokens/s | 71.536 | 74.569 |
-| Median warm replay, ms | 415.808 | 392.997 |
-| Median first token at 144066 input tokens, s | 80.263 | 77.553 |
-| Local quality, two independent runs | 21/32 twice | 22/32 twice |
+| 解码中位数（tok/s） | 71.536 | 74.569 |
+| 热请求中位数（ms） | 415.808 | 392.997 |
+| 长输入首 token 中位数（秒） | 80.263 | 77.553 |
+| 独立质量检查 | 21/32（两次） | 22/32（两次） |
 
-The four candidate decode medians were 73.45, 75.59, 74.86 and 74.08 tokens/s. The 12 cold/warm pairs reproduced exactly, including length and stop reason. All 32 quality replies were stable across the two fresh processes, with no regression on previously solved items. The two engine versions returned different output on 40 of the 44 performance requests.
+四轮解码中位数分别为 73.45、75.59、74.86 和 74.08 tok/s。12 对冷热回复的内容、长度和结束原因相同，32 道质量题的回复跨进程一致，原先答对的题全部保留。44 条性能回复中有 40 条在版本间不同。
 
-Use [quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3) as the draft directory. Its model.safetensors SHA-256 is `0aea4af218fe7d7ce29ec34a4e44e1adc3705f9d53cd366ba6b84e8023a5145e`. Use `SEPPIA_DRAFT_TOKENS=7` and `SEPPIA_DFLASH2_STEP_COST=0.18`. Keep the prefix shortlist and C0 ratio 0.70. The draft weights are distributed separately by their publisher. The original profile remains available for comparison.
+### Swift 短输入复测
 
-#### Additional Swift workload check
-
-The same 12 English and Chinese prompts used in the original short-input check were run again with a fresh v0.7 control. Each process received a warmup and 12 cold/warm pairs with a 128-token output cap. The order was AB, BA. The two runs of each prompt used independent processes. Both versions fully restored 24/24 warm prompts and reproduced 24/24 cold/warm and 24/24 cross-process replies, including length and finish reason.
-
-| Metric | Paired v0.7 | v0.8 + Swift |
+| 指标 | v0.7 | v0.8 + Swift |
 |---|---:|---:|
-| Original four-round workload, pooled tokens/s | 72.35 | 73.59 |
-| Additional 12 tasks, median cold decode in tokens/s | 77.82 | 77.41 |
-| Additional 12 tasks, pooled cold decode in tokens/s | 81.80 | 81.64 |
-| Additional 12 tasks, median warm replay in ms | 1541.58 | 1572.36 |
-| Tasks above 100 tokens/s in both cold runs | 4/12 | 3/12 |
+| 正式四轮总吞吐（tok/s） | 72.35 | 73.59 |
+| 冷请求解码中位数（tok/s） | 77.82 | 77.41 |
+| 冷请求总吞吐（tok/s） | 81.80 | 81.64 |
+| 热请求耗时中位数（ms） | 1541.58 | 1572.36 |
+| 两次均超过 100 tok/s 的任务数 | 4/12 | 3/12 |
 
-Pooled speed divides the sum of generated tokens after the first token of each response by the sum of the server's decode times. The median gives equal weight to each request. The original four-round comparison and the additional test show different outcomes, so the Swift profile remains optional.
+两组的 24 次热请求均完整恢复，冷热和跨进程各 24 对回复均一致。短输入测试与正式测试的收益方向不同，建议按实际输入选择配置。
 
-| Task | v0.7 cold runs, tokens/s | Swift cold runs, tokens/s |
+| 任务 | v0.7（tok/s） | Swift（tok/s） |
 |---|---:|---:|
-| Explain daytime moon visibility | 59.76 / 59.96 | 63.78 / 63.79 |
-| Welcome letter | 75.25 / 75.19 | 65.04 / 64.94 |
-| Explain Python deduplication | 102.93 / 102.98 | 97.28 / 97.42 |
-| Reservation form test plan | 71.82 / 71.84 | 79.38 / 79.47 |
-| Packing line arithmetic | 103.29 / 103.30 | 112.83 / 112.94 |
-| Explain CPU caches | 87.87 / 87.87 | 83.96 / 84.06 |
-| Meeting recap | 72.77 / 72.81 | 74.87 / 74.80 |
-| Monthly calendar JSON | 165.36 / 165.73 | 146.08 / 146.24 |
-| Walking itinerary | 80.44 / 80.39 | 74.60 / 74.62 |
-| Compare queue and stack | 105.49 / 105.54 | 105.01 / 105.09 |
-| Receiving checklist | 66.26 / 66.24 | 62.81 / 62.87 |
-| Short mystery | 65.82 / 65.61 | 75.44 / 75.44 |
+| 白天看见月亮 | 59.76 / 59.96 | 63.78 / 63.79 |
+| 志愿者欢迎信 | 75.25 / 75.19 | 65.04 / 64.94 |
+| Python 去重 | 102.93 / 102.98 | 97.28 / 97.42 |
+| 图书预约测试 | 71.82 / 71.84 | 79.38 / 79.47 |
+| 包装线工时 | 103.29 / 103.30 | 112.83 / 112.94 |
+| CPU 缓存 | 87.87 / 87.87 | 83.96 / 84.06 |
+| 会议纪要 | 72.77 / 72.81 | 74.87 / 74.80 |
+| 月份 JSON | 165.36 / 165.73 | 146.08 / 146.24 |
+| 步行路线 | 80.44 / 80.39 | 74.60 / 74.62 |
+| 队列和栈 | 105.49 / 105.54 | 105.01 / 105.09 |
+| 收货清单 | 66.26 / 66.24 | 62.81 / 62.87 |
+| 悬疑短篇 | 65.82 / 65.61 | 75.44 / 75.44 |
 
-### Measurement details
+## 测试方法
 
-Each run used AB, BA, AB, BA with a fresh engine process per arm. Each process received a warmup request, three pairs of cold and warm 1033-token requests with a 32-token output limit, three decode requests capped at 128 tokens, and one long request capped at one output token. The synthetic input repeats a short list of words and asks for a one-sentence explanation of a radix tree, with per-request markers. The quality set was repeated in the first and fourth rounds and covered math, logic, code reading, text extraction, JSON and long context retrieval.
+同一块 Orin 使用同一套 Qwen4 35B A3B 主模型，采用 Seal4 KV、2048 MiB Direct PLE 缓存、262144 token 上下文上限、INT8 DFlash2 和后缀推测，温度为 0，随机种子为 42，关闭思考。v0.7 使用内置默认参数，v0.8 使用各节链接的模板。
 
-The client timed complete HTTP replies over loopback with CLOCK_MONOTONIC. Decode throughput uses the server's predicted token rate. Medians pool 24 decode requests, 24 warm replays and eight long requests per version across the two runs. The separate 12 prompts were each run cold and warm in two processes per version. Open-ended tasks were used for timing and repeatability only.
+每次正式测试按 AB、BA、AB、BA 顺序跑四轮，A 为 v0.7，B 为候选版本。每组都启动新进程。每个进程先预热，然后运行 3 对输入长度为 1033 token、输出上限为 32 token 的冷热请求，3 个输出上限为 128 token 的解码请求，以及 1 个输入长度为 144066 token、输出上限为 1 token 的长请求。合成输入重复一小组单词，并要求用一句话解释基数树，每次请求带独立标记。
 
-Both versions used the same model, Seal4 KV, a 2048 MiB Direct PLE cache, a 262144-token context limit, INT8 DFlash2 plus suffix drafting, temperature zero, seed 42 and thinking disabled. The v0.8 settings are in deploy/seppia-serve.service. The v0.7 executable used its built-in defaults without the v0.8 overrides.
+第一轮和第四轮各测 32 道质量题，覆盖数学、逻辑、代码阅读、文本提取、JSON 和长上下文检索。两次正式测试合并后，每个版本有 24 个解码请求、24 个热请求和 8 个长请求。客户端以 `CLOCK_MONOTONIC` 记录本机 HTTP 完整往返时间，解码速度取自服务端。
+
+短输入测试采用 AB、BA 顺序。每个进程先预热，再分别运行 12 项任务的冷、热请求，输出上限为 128 token。逐项表格每格列出两个独立进程的冷请求速度。

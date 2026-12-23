@@ -1,7 +1,7 @@
 # Seppia v0.7.0 → NVIDIA Orin（aarch64 / sm_87 / CUDA 12.2 Toolkit + 12.1 Tegra 驱动）移植说明
 
 - 基线：`sfumato-ai/seppia` @ `5a16f30ea1283d79c73bee2e6a9912b8678172a8`（`v0.7.0+4`，含 PR #232 MTP KV scratch 修复）
-- 补丁：[`patches/seppia-orin-sm87.patch`](../patches/seppia-orin-sm87.patch)（`git diff` 格式，共 21 个文件）
+- 补丁：[`patches/seppia-orin-sm87.patch`](https://github.com/laoguodong/seppia-orin-sm87/blob/v0.7.0-orin3/patches/seppia-orin-sm87.patch)（v0.7.0-orin3 历史补丁，当前主分支的补丁适用于 v0.8）
 - 应用：在基线源码根目录执行 `git apply /path/to/patches/seppia-orin-sm87.patch`
 
 ## 0. 核心结论（v0.6.4 → v0.7.0）

@@ -1,5 +1,5 @@
 [Unit]
-Description=Seppia v0.8.0-orin1 Swift draft example
+Description=Seppia v0.8.0-orin1 使用 Swift 草稿模型的推理示例
 After=network-online.target
 
 [Service]
