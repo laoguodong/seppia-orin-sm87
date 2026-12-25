@@ -2013,8 +2013,25 @@ index 766495a5..49e1d395 100644
              launch_q4_topk_ksplit<1>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
                                       q4_blocks, total_chunks, use_l2, stream);
          } else if (chunk <= 16) {
+diff --git a/src/models/common/dflash2/kernels/select_walk.cu b/src/models/common/dflash2/kernels/select_walk.cu
+index 57eef2e4..069cbc6e 100644
+--- a/src/models/common/dflash2/kernels/select_walk.cu
++++ b/src/models/common/dflash2/kernels/select_walk.cu
+@@ -173,7 +173,11 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+                     draft_tokens_out[slot] = chosen;
+                     sm_pred_tok = chosen;
+                     if (adaptive) {
+-                        bellman_step(0.90f * top_p0, slot, step_cost_ratio, cum_surv, exp_toks,
++                        if (slot == 0 && c0_ratio > 0.72f) {
++                            best_rate = 1.0f / 0.72f;
++                        }
++                        const float stoch_step_cost = fmaxf(step_cost_ratio, 0.20f);
++                        bellman_step(0.90f * top_p0, slot, stoch_step_cost, cum_surv, exp_toks,
+                                      best_rate, best_k, sm_stop);
+                     }
+                 }
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..5d36d30f 100644
+index a28379ce..66b68697 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -2023,8 +2040,8 @@ index a28379ce..5d36d30f 100644
      paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
 +    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
 +    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.20f;
-+        c0_ratio_ = 0.72f;
++        step_cost_ratio_ = 0.068f;
++        c0_ratio_ = 0.76f;
 +    }
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
 +        step_cost_ratio_ = std::max(0.0f, *v);
