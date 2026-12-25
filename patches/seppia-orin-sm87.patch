@@ -1647,7 +1647,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..c469b22a 100644
+index 3fc4afcc..37e7a0c5 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -228,7 +228,7 @@ class DFlash2 final : public draft::Drafter {
@@ -1679,21 +1679,25 @@ index 3fc4afcc..c469b22a 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-@@ -378,8 +384,18 @@ class DFlash2 final : public draft::Drafter {
+@@ -378,8 +384,22 @@ class DFlash2 final : public draft::Drafter {
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
  
 +    struct SlotCheckpoint {
 +        int prefix_tokens = 0;
++        int vram_slot = -1;
++        uint64_t lru_tick = 0;
 +        bool has_solo_shortlist = false;
 +        ShortlistState shortlist{};
 +    };
 +
-+    std::byte* slot_checkpoint_ptr(std::size_t index) const noexcept;
++    std::byte* slot_checkpoint_ptr(std::size_t vram_slot) const noexcept;
 +
      ShortlistState ckpt_shortlist_{};
      std::vector<int32_t> ckpt_ctx_meta_;
 +    cuda::DeviceBuffer slot_checkpoint_rings_;
++    std::vector<int32_t> slot_ckpt_vram_owner_;
++    uint64_t slot_ckpt_tick_ = 0;
 +    std::vector<SlotCheckpoint> slot_checkpoints_;
  
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
@@ -2033,10 +2037,25 @@ index a28379ce..d9c4df52 100644
              if (keep_pruned < pruned_tiers) {
                  tiers_[static_cast<std::size_t>(keep_pruned)] =
 diff --git a/src/models/common/dflash2/slots.cpp b/src/models/common/dflash2/slots.cpp
-index 70fd00d9..d7ca7a7b 100644
+index 70fd00d9..39d7ed16 100644
 --- a/src/models/common/dflash2/slots.cpp
 +++ b/src/models/common/dflash2/slots.cpp
-@@ -45,6 +45,7 @@ draft::SlotCaps DFlash2::slot_caps() const noexcept {
+@@ -4,12 +4,14 @@
+ 
+ #include "core/check.h"
+ #include "core/cuda_check.h"
++#include "core/env.h"
+ #include "core/perf.h"
+ #include "nn/ctx.h"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
++#include <limits>
+ 
+ namespace seppia::dflash2 {
+ namespace {
+@@ -45,6 +47,7 @@ draft::SlotCaps DFlash2::slot_caps() const noexcept {
      caps.max_neural_slots = slots_initialized_ ? slot_count_ : k_max_batch_draft_slots;
      caps.max_suffix_slots = 0;
      caps.neural_slot_bytes = kv_ring_bytes_;
@@ -2044,37 +2063,94 @@ index 70fd00d9..d7ca7a7b 100644
      return caps;
  }
  
-@@ -335,6 +336,73 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
+@@ -335,6 +338,132 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
      extra_kv_rings_[static_cast<std::size_t>(slot_id - 1)].zero_async(stream);
  }
  
-+std::byte* DFlash2::slot_checkpoint_ptr(std::size_t index) const noexcept {
-+    if (index == 0) return checkpoint_buf_;
-+    return static_cast<std::byte*>(slot_checkpoint_rings_.data()) + (index - 1u) * kv_ring_bytes_;
++std::byte* DFlash2::slot_checkpoint_ptr(std::size_t vram_slot) const noexcept {
++    if (vram_slot == 0) return checkpoint_buf_;
++    if (vram_slot >= slot_ckpt_vram_owner_.size() || slot_checkpoint_rings_.data() == nullptr) {
++        return nullptr;
++    }
++    return static_cast<std::byte*>(slot_checkpoint_rings_.data()) +
++           (vram_slot - 1u) * kv_ring_bytes_;
 +}
 +
 +void DFlash2::init_slot_checkpoints(int count) {
 +    const auto n = static_cast<std::size_t>(std::max(0, count));
++    std::size_t vram_cap = n;
++    if (const auto cap_env = env::integer("SEPPIA_DFLASH2_CKPT_SLOTS");
++        cap_env && *cap_env >= 0) {
++        vram_cap = std::min(n, static_cast<std::size_t>(*cap_env));
++    } else if (facts_.cc() == 87 && facts_.vram_bytes <= (std::size_t{32} << 30)) {
++        vram_cap = std::min<std::size_t>(n, 4u);
++    }
 +    slot_checkpoint_rings_ =
-+        n > 1 ? cuda::DeviceBuffer((n - 1u) * kv_ring_bytes_) : cuda::DeviceBuffer{};
++        vram_cap > 1 ? cuda::DeviceBuffer((vram_cap - 1u) * kv_ring_bytes_)
++                     : cuda::DeviceBuffer{};
++    slot_ckpt_vram_owner_.assign(vram_cap, -1);
++    slot_ckpt_tick_ = 0;
 +    slot_checkpoints_.assign(n, {});
 +}
 +
 +void DFlash2::save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) {
++    if (id < 0) return;
 +    const auto index = static_cast<std::size_t>(id);
-+    if (index >= slot_checkpoints_.size()) return;
++    if (index >= slot_checkpoints_.size() || slot_ckpt_vram_owner_.empty()) return;
 +    SlotCheckpoint& saved = slot_checkpoints_[index];
 +    saved.prefix_tokens = 0;
 +    if (prefix_tokens <= 0 || slot_id < 0 || slot_id >= slot_count_ ||
 +        (slot_id == 0 && length_ != prefix_tokens)) {
++        if (saved.vram_slot >= 0) {
++            const auto vs = static_cast<std::size_t>(saved.vram_slot);
++            if (vs < slot_ckpt_vram_owner_.size() && slot_ckpt_vram_owner_[vs] == id) {
++                slot_ckpt_vram_owner_[vs] = -1;
++            }
++            saved.vram_slot = -1;
++        }
 +        return;
 +    }
 +
++    int vram_slot = saved.vram_slot;
++    if (vram_slot < 0) {
++        for (std::size_t i = 0; i < slot_ckpt_vram_owner_.size(); ++i) {
++            if (slot_ckpt_vram_owner_[i] < 0) {
++                vram_slot = static_cast<int>(i);
++                break;
++            }
++        }
++    }
++    if (vram_slot < 0) {
++        std::size_t victim = 0;
++        uint64_t oldest = std::numeric_limits<uint64_t>::max();
++        for (std::size_t i = 0; i < slot_ckpt_vram_owner_.size(); ++i) {
++            const int32_t owner = slot_ckpt_vram_owner_[i];
++            const uint64_t tick =
++                (owner >= 0 && static_cast<std::size_t>(owner) < slot_checkpoints_.size())
++                    ? slot_checkpoints_[static_cast<std::size_t>(owner)].lru_tick
++                    : 0;
++            if (tick < oldest) {
++                oldest = tick;
++                victim = i;
++            }
++        }
++        const int32_t old_owner = slot_ckpt_vram_owner_[victim];
++        if (old_owner >= 0 && static_cast<std::size_t>(old_owner) < slot_checkpoints_.size()) {
++            SlotCheckpoint& ev = slot_checkpoints_[static_cast<std::size_t>(old_owner)];
++            ev.vram_slot = -1;
++            ev.prefix_tokens = 0;
++        }
++        vram_slot = static_cast<int>(victim);
++    }
++
 +    last_stream_ = stream;
-+    std::byte* const dst = slot_checkpoint_ptr(index);
++    std::byte* const dst = slot_checkpoint_ptr(static_cast<std::size_t>(vram_slot));
 +    if (dst == nullptr) return;
 +    CUDA_CHECK(cudaMemcpyAsync(dst, slot_ring_base(slot_id), kv_ring_bytes_,
 +                               cudaMemcpyDeviceToDevice, stream));
++    slot_ckpt_vram_owner_[static_cast<std::size_t>(vram_slot)] = id;
++    saved.vram_slot = vram_slot;
++    saved.lru_tick = ++slot_ckpt_tick_;
 +    saved.has_solo_shortlist = slot_id == 0 && num_tiers_ > 1;
 +    if (saved.has_solo_shortlist) {
 +        saved.shortlist = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
@@ -2084,16 +2160,18 @@ index 70fd00d9..d7ca7a7b 100644
 +
 +bool DFlash2::restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
 +                                      Stream stream) {
++    if (id < 0) return false;
 +    const auto index = static_cast<std::size_t>(id);
 +    if (index >= slot_checkpoints_.size() || prefix_tokens <= 0 || slot_id < 0 ||
 +        slot_id >= slot_count_) {
 +        return false;
 +    }
-+    const SlotCheckpoint& saved = slot_checkpoints_[index];
-+    if (saved.prefix_tokens != prefix_tokens) return false;
++    SlotCheckpoint& saved = slot_checkpoints_[index];
++    if (saved.prefix_tokens != prefix_tokens || saved.vram_slot < 0) return false;
 +
-+    const std::byte* const src = slot_checkpoint_ptr(index);
++    const std::byte* const src = slot_checkpoint_ptr(static_cast<std::size_t>(saved.vram_slot));
 +    if (src == nullptr) return false;
++    saved.lru_tick = ++slot_ckpt_tick_;
 +    last_stream_ = stream;
 +    CUDA_CHECK(cudaMemcpyAsync(slot_ring_base(slot_id), src, kv_ring_bytes_,
 +                               cudaMemcpyDeviceToDevice, stream));
@@ -2219,7 +2297,7 @@ index 45cc31f5..65de1956 100644
          inner_.retain_slot_prefix(slot_id, prefix_tokens, stream);
      }
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..78af64fd 100644
+index fa6e6a45..5f309cb6 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -2237,7 +2315,7 @@ index fa6e6a45..78af64fd 100644
 +    if (const auto cap_env = env::integer("SEPPIA_GRAPH_CACHE_CAP"); cap_env && *cap_env > 0) {
 +        step_graphs_.max_entries = static_cast<std::size_t>(*cap_env);
 +    } else if (cfg_.facts.cc() == 87 && cfg_.facts.vram_bytes <= (std::size_t{32} << 30)) {
-+        step_graphs_.max_entries = 16;
++        step_graphs_.max_entries = 12;
 +    }
      const bool use_uva_ple = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !use_uva_ple) {
