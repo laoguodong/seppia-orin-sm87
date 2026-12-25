@@ -640,17 +640,10 @@ index bfac04be..835977b3 100644
      std::array<bool, k_direct_batch_max_ops> ok_mask{};
  
 diff --git a/src/core/os/direct_io_internal.h b/src/core/os/direct_io_internal.h
-index 90752f48..3fc24bce 100644
+index 90752f48..a5c250d0 100644
 --- a/src/core/os/direct_io_internal.h
 +++ b/src/core/os/direct_io_internal.h
-@@ -1,5 +1,6 @@
- #pragma once
- 
-+#include "core/env.h"
- #include "core/os.h"
- 
- #include <cstddef>
-@@ -9,7 +10,23 @@
+@@ -9,7 +9,23 @@
  namespace seppia::os::detail {
  
  inline constexpr std::size_t k_direct_align_min_bytes = 4096;
