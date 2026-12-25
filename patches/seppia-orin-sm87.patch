@@ -1287,10 +1287,19 @@ index 21772e81..322549a8 100644
  
      uint64_t parent_u64 = ~0ULL;
 diff --git a/src/kernels/head/pruned_unembed.cu b/src/kernels/head/pruned_unembed.cu
-index 09ae3546..a3d9ca70 100644
+index 09ae3546..456039bb 100644
 --- a/src/kernels/head/pruned_unembed.cu
 +++ b/src/kernels/head/pruned_unembed.cu
-@@ -45,14 +45,14 @@ struct alignas(256) ScratchHeader {
+@@ -18,6 +18,8 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdint>
++#include <cstdio>
++#include <cstdlib>
+ #include <type_traits>
+ 
+ namespace seppia::kernels::head::pruned {
+@@ -45,14 +47,14 @@ struct alignas(256) ScratchHeader {
      unsigned long long best_packed[k_max_batch_rows];
      float cta_cand_est[k_max_batch_rows][k_max_ctas];
      int32_t cta_cand_row[k_max_batch_rows][k_max_ctas];
@@ -1307,7 +1316,7 @@ index 09ae3546..a3d9ca70 100644
  };
  static_assert(sizeof(ScratchHeader) <= k_header_bytes);
  static_assert(sizeof(ScratchHeader::b_planes) ==
-@@ -1189,6 +1189,50 @@ __device__ __forceinline__ void store_cta_lse(const LseState* wl, ScratchHeader*
+@@ -1189,6 +1191,50 @@ __device__ __forceinline__ void store_cta_lse(const LseState* wl, ScratchHeader*
      hdr->cta_lse_z[m][blockIdx.x] = c.z;
  }
  
@@ -1358,12 +1367,64 @@ index 09ae3546..a3d9ca70 100644
  template <bool EmitProb>
  __device__ __forceinline__ void finish_pass1_m1_row(
      int t, int ra, int rb, int rows, float d0a, float d1a, float d0b, float d1b,
-@@ -1249,49 +1293,469 @@ __device__ __forceinline__ void finish_pass1_m_row_s8(
-         best_e = e;
-         best_r = r;
+@@ -1214,84 +1260,504 @@ __device__ __forceinline__ void finish_pass1_m1_row(
      }
--    if constexpr (EmitProb) {
--        lse_update(*lse, apply_softcap(e + mu_h, softcap));
+ }
+ 
+-template <bool EmitProb>
+-__device__ __forceinline__ void finalize_cta_best_m1(float best_e, int32_t best_r, int warp,
+-                                                     int lane, float (&warp_e)[8],
+-                                                     int32_t (&warp_r)[8], LseState lse,
+-                                                     LseState* warp_lse, ScratchHeader* hdr) {
+-    warp_reduce_best(best_e, best_r);
+-    if constexpr (EmitProb) lse_warp_reduce<1>(lse);
+-    if (lane == 0) {
+-        warp_e[warp] = best_e;
+-        warp_r[warp] = best_r;
+-        if constexpr (EmitProb) warp_lse[warp] = lse;
+-    }
+-    __syncthreads();
+-    if (warp == 0 && lane == 0) {
+-        store_cta_best(warp_e, warp_r, hdr, 0);
+-        if constexpr (EmitProb) store_cta_lse(warp_lse, hdr, 0);
+-    }
+-    if constexpr (!EmitProb) (void)warp_lse;
+-}
++template <bool EmitProb>
++__device__ __forceinline__ void finalize_cta_best_m1(float best_e, int32_t best_r, int warp,
++                                                     int lane, float (&warp_e)[8],
++                                                     int32_t (&warp_r)[8], LseState lse,
++                                                     LseState* warp_lse, ScratchHeader* hdr) {
++    warp_reduce_best(best_e, best_r);
++    if constexpr (EmitProb) lse_warp_reduce<1>(lse);
++    if (lane == 0) {
++        warp_e[warp] = best_e;
++        warp_r[warp] = best_r;
++        if constexpr (EmitProb) warp_lse[warp] = lse;
++    }
++    __syncthreads();
++    if (warp == 0 && lane == 0) {
++        store_cta_best(warp_e, warp_r, hdr, 0);
++        if constexpr (EmitProb) store_cta_lse(warp_lse, hdr, 0);
++    }
++    if constexpr (!EmitProb) (void)warp_lse;
++}
++
++template <bool EmitProb = false>
++__device__ __forceinline__ void finish_pass1_m_row_s8(
++    int r, int m, int rows, const float2& m01, float a2, int32_t c0_hi, int32_t c0_lo,
++    int32_t c1_hi, int32_t c1_lo, int32_t c2_hi, int32_t c2_lo, int32_t sq, float dlt,
++    float* __restrict__ est_buf, float& best_e, int32_t& best_r, float mu_h = 0.0f,
++    float softcap = 0.0f, LseState* lse = nullptr) {
++    const float d0 = finish_s8_dot(c0_hi, c0_lo, sq, dlt);
++    const float d1 = finish_s8_dot(c1_hi, c1_lo, sq, dlt);
++    const float d2 = finish_s8_dot(c2_hi, c2_lo, sq, dlt);
++    const float e = fmaf(m01.x, d0, fmaf(m01.y, d1, a2 * d2));
++    est_buf[static_cast<std::size_t>(m) * rows + r] = e;
++    if (e > best_e) {
++        best_e = e;
++        best_r = r;
++    }
 +    if constexpr (EmitProb) {
 +        lse_update(*lse, apply_softcap(e + mu_h, softcap));
 +    } else {
@@ -1716,20 +1777,11 @@ index 09ae3546..a3d9ca70 100644
 +    }
 +    if constexpr (k_use_bsmem) {
 +        load_b_s8_smem<k_sm_t, k_sm_mg, 32>(hdr, htiles, b_smem);
-     } else {
--        (void)mu_h;
--        (void)softcap;
--        (void)lse;
++    } else {
 +        __syncthreads();
-     }
--}
++    }
 +    const auto* b_s8 = reinterpret_cast<const uint2*>(&hdr->b_planes[0]);
- 
--template <int k_sb>
--__device__ __forceinline__ void load_plane_subblock(const uint2* __restrict__ pa,
--                                                    const uint2* __restrict__ pb, bool la, bool lb,
--                                                    int sb, int t, uint64_t pol,
--                                                    uint2 (&wa_v)[k_sb], uint2 (&wb_v)[k_sb]) {
++
 +    const int warp = static_cast<int>(threadIdx.x) >> 5;
 +    const int lane = static_cast<int>(threadIdx.x) & 31;
 +    const int g = lane >> 2;
@@ -1738,31 +1790,12 @@ index 09ae3546..a3d9ca70 100644
 +
 +    float best_e[k_mg];
 +    int32_t best_r[k_mg];
- #pragma unroll
--    for (int u = 0; u < k_sb; ++u) {
--        wa_v[u] = la ? ld_u2_stream(pa + (sb + u) * 4 + t, pol) : make_uint2(0u, 0u);
--        wb_v[u] = lb ? ld_u2_stream(pb + (sb + u) * 4 + t, pol) : make_uint2(0u, 0u);
++#pragma unroll
 +    for (int grp = 0; grp < k_mg; ++grp) {
 +        best_e[grp] = -CUDART_INF_F;
 +        best_r[grp] = -1;
-     }
--}
- 
--__device__ __forceinline__ void finish_refine2_m1(
--    int t, int lane, bool la, bool lb, int ra, int rb, float d2a, float d2b,
--    const float* __restrict__ meta2, const uint32_t* __restrict__ r3_w, float hhn, float heps,
--    float thr, ScratchHeader* __restrict__ hdr, float* __restrict__ est_buf,
--    int32_t* __restrict__ out_rows, uint32_t* __restrict__ out_masks) {
--    const bool my_valid = (t == 0 && la) || (t == 1 && lb);
--    const int my_r = (t == 0) ? ra : rb;
--    bool keep = false;
--    if (my_valid) {
--        const float a2 = __ldg(meta2 + my_r);
--        const float d2 = (t == 0) ? d2a : d2b;
--        const float e3 = fmaf(a2, d2, est_buf[my_r]);
--        est_buf[my_r] = e3;
--        const float2 rw = unpack_f16x2(__ldg(r3_w + my_r));
--        if (e3 + fmaf(rw.x, hhn, rw.y * heps) >= thr) keep = true;
++    }
++
 +    const int n_tiles = (rows + 15) >> 4;
 +    const int step_tiles = static_cast<int>(gridDim.x) * 8;
 +
@@ -1815,13 +1848,44 @@ index 09ae3546..a3d9ca70 100644
 +                }
 +            }
 +        }
-+
+ 
+-template <bool EmitProb = false>
+-__device__ __forceinline__ void finish_pass1_m_row_s8(
+-    int r, int m, int rows, const float2& m01, float a2, int32_t c0_hi, int32_t c0_lo,
+-    int32_t c1_hi, int32_t c1_lo, int32_t c2_hi, int32_t c2_lo, int32_t sq, float dlt,
+-    float* __restrict__ est_buf, float& best_e, int32_t& best_r, float mu_h = 0.0f,
+-    float softcap = 0.0f, LseState* lse = nullptr) {
+-    const float d0 = finish_s8_dot(c0_hi, c0_lo, sq, dlt);
+-    const float d1 = finish_s8_dot(c1_hi, c1_lo, sq, dlt);
+-    const float d2 = finish_s8_dot(c2_hi, c2_lo, sq, dlt);
+-    const float e = fmaf(m01.x, d0, fmaf(m01.y, d1, a2 * d2));
+-    est_buf[static_cast<std::size_t>(m) * rows + r] = e;
+-    if (e > best_e) {
+-        best_e = e;
+-        best_r = r;
+-    }
+-    if constexpr (EmitProb) {
+-        lse_update(*lse, apply_softcap(e + mu_h, softcap));
+-    } else {
+-        (void)mu_h;
+-        (void)softcap;
+-        (void)lse;
+-    }
+-}
 +        const float2 m01a = la ? __ldg(meta01 + ra) : make_float2(0.0f, 0.0f);
 +        const float2 m01b = lb ? __ldg(meta01 + rb) : make_float2(0.0f, 0.0f);
 +        const float a2a = la ? __ldg(meta2 + ra) : 0.0f;
 +        const float a2b = lb ? __ldg(meta2 + rb) : 0.0f;
-+
-+#pragma unroll
+ 
+-template <int k_sb>
+-__device__ __forceinline__ void load_plane_subblock(const uint2* __restrict__ pa,
+-                                                    const uint2* __restrict__ pb, bool la, bool lb,
+-                                                    int sb, int t, uint64_t pol,
+-                                                    uint2 (&wa_v)[k_sb], uint2 (&wb_v)[k_sb]) {
+ #pragma unroll
+-    for (int u = 0; u < k_sb; ++u) {
+-        wa_v[u] = la ? ld_u2_stream(pa + (sb + u) * 4 + t, pol) : make_uint2(0u, 0u);
+-        wb_v[u] = lb ? ld_u2_stream(pb + (sb + u) * 4 + t, pol) : make_uint2(0u, 0u);
 +        for (int grp = 0; grp < k_mg; ++grp) {
 +            const int m = grp * 4 + t;
 +            if (m < m_count) {
@@ -1840,12 +1904,23 @@ index 09ae3546..a3d9ca70 100644
 +            }
 +        }
      }
--    emit_warp_survivors(keep, my_r, 1u, lane, &hdr->surv3_count, out_rows, out_masks);
 -}
  
--__device__ __forceinline__ bool eval_refine3_row(const float4& m3, float d3, float est, float hhn,
--                                                 float heps, float thr) {
--    return fmaf(m3.x, d3, est) + fmaf(m3.y, hhn, m3.z * heps) >= thr;
+-__device__ __forceinline__ void finish_refine2_m1(
+-    int t, int lane, bool la, bool lb, int ra, int rb, float d2a, float d2b,
+-    const float* __restrict__ meta2, const uint32_t* __restrict__ r3_w, float hhn, float heps,
+-    float thr, ScratchHeader* __restrict__ hdr, float* __restrict__ est_buf,
+-    int32_t* __restrict__ out_rows, uint32_t* __restrict__ out_masks) {
+-    const bool my_valid = (t == 0 && la) || (t == 1 && lb);
+-    const int my_r = (t == 0) ? ra : rb;
+-    bool keep = false;
+-    if (my_valid) {
+-        const float a2 = __ldg(meta2 + my_r);
+-        const float d2 = (t == 0) ? d2a : d2b;
+-        const float e3 = fmaf(a2, d2, est_buf[my_r]);
+-        est_buf[my_r] = e3;
+-        const float2 rw = unpack_f16x2(__ldg(r3_w + my_r));
+-        if (e3 + fmaf(rw.x, hhn, rw.y * heps) >= thr) keep = true;
 +#pragma unroll
 +    for (int grp = 0; grp < k_mg; ++grp) {
 +        float be = best_e[grp];
@@ -1856,14 +1931,19 @@ index 09ae3546..a3d9ca70 100644
 +            warp_e[m][warp] = be;
 +            warp_r[m][warp] = br;
 +        }
-+    }
+     }
+-    emit_warp_survivors(keep, my_r, 1u, lane, &hdr->surv3_count, out_rows, out_masks);
+-}
 +    __syncthreads();
-+
+ 
+-__device__ __forceinline__ bool eval_refine3_row(const float4& m3, float d3, float est, float hhn,
+-                                                 float heps, float thr) {
+-    return fmaf(m3.x, d3, est) + fmaf(m3.y, hhn, m3.z * heps) >= thr;
 +    if (warp == 0 && lane < m_count) store_cta_best(warp_e[lane], warp_r[lane], hdr, lane);
  }
  
  template <int H, bool EmitProb>
-@@ -2238,11 +2702,12 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
+@@ -2238,11 +2704,12 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
      constexpr bool k_use_bsmem =
          (static_cast<std::size_t>(k_m_cap) * static_cast<std::size_t>(k_htiles_cap) * 512u <=
           32768u);
@@ -1878,7 +1958,7 @@ index 09ae3546..a3d9ca70 100644
      __shared__ float delta_s[k_m_cap];
      __shared__ float hhn_s[k_m_cap];
      __shared__ float heps_s[k_m_cap];
-@@ -2256,7 +2721,7 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
+@@ -2256,7 +2723,7 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
          thr_s[m] = hdr->thresh_raw[m];
      }
      if constexpr (k_use_bsmem) {
@@ -1887,7 +1967,7 @@ index 09ae3546..a3d9ca70 100644
      } else {
          __syncthreads();
      }
-@@ -2304,7 +2769,7 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
+@@ -2304,7 +2771,7 @@ refine_plane3_b1_kernel(int m_count, const uint2* __restrict__ plane3,
                      if ((tile_mask & (1u << m)) != 0u) {
                          uint4 bp;
                          if constexpr (k_use_bsmem) {
@@ -1896,7 +1976,7 @@ index 09ae3546..a3d9ca70 100644
                          } else {
                              bp = hdr->b_planes[(m * htiles + kt) * 32 + lane];
                          }
-@@ -2793,6 +3258,108 @@ refine_plane3_s8_wide_kernel(int m_count, const uint2* __restrict__ plane3,
+@@ -2793,6 +3260,108 @@ refine_plane3_s8_wide_kernel(int m_count, const uint2* __restrict__ plane3,
  
  template <weights::DenseFormat Fmt, weights::DenseLayout Layout>
  __global__ void __launch_bounds__(256, 2)
@@ -2005,7 +2085,7 @@ index 09ae3546..a3d9ca70 100644
  verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, weights::Dense w,
                         float softcap, ScratchHeader* __restrict__ hdr,
                         const int32_t* __restrict__ surv4_rows,
-@@ -2886,7 +3453,8 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
+@@ -2886,7 +3455,8 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
                       ? -1
                       : static_cast<int32_t>(unpack_argmax_index(bp));
      }
@@ -2015,7 +2095,7 @@ index 09ae3546..a3d9ca70 100644
          for (int r = wid; r < m_count; r += 8) {
              const unsigned long long bp = __ldcg(&hdr->best_packed[r]);
              const float hn = hdr->h_norm[r];
-@@ -2919,6 +3487,10 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
+@@ -2919,6 +3489,10 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
                  }
              }
          }
@@ -2026,7 +2106,7 @@ index 09ae3546..a3d9ca70 100644
      }
      if (threadIdx.x == 0 && stats_dev != nullptr) {
          stats_dev->surv2_rows = (m_count == 1) ? hdr->surv2_count : static_cast<uint32_t>(w.rows);
-@@ -3398,12 +3970,23 @@ void launch_pass1_m(int m, int pass1_ctas, bool use_s8, float softcap, const Ind
+@@ -3398,12 +3972,23 @@ void launch_pass1_m(int m, int pass1_ctas, bool use_s8, float softcap, const Ind
      const auto* p2 = reinterpret_cast<const uint2*>(idx.plane2);
      const auto* m01 = reinterpret_cast<const float2*>(idx.meta01);
      const dim3 grid(static_cast<unsigned>(pass1_ctas));
@@ -2055,7 +2135,106 @@ index 09ae3546..a3d9ca70 100644
      }
      CUDA_CHECK(cudaGetLastError());
  }
-@@ -3489,12 +4072,22 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+@@ -3447,18 +4032,68 @@ void launch_seed_step(unsigned blocks, const __nv_bfloat16* x_bf16, const weight
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
++
++struct PrunedFwdProf {
++    static constexpr int k_max_m = 16;
++    bool inited = false;
++    bool pending = false;
++    int cur_m = 0;
++    int cur_rows = 0;
++    int cur_cols = 0;
++    int cur_ctas = 0;
++    int cur_fin = 0;
++    int cur_fmt = 0;
++    int cur_lay = 0;
++    bool cur_s8 = false;
++    cudaEvent_t ev[8]{};
++    Stats* stats_dev = nullptr;
++    double sum[k_max_m + 1][7]{};
++    double surv[k_max_m + 1][3]{};
++    int cnt[k_max_m + 1]{};
++
++    static bool enabled() noexcept {
++        static const bool on = []() {
++            const char* v = std::getenv("SEPPIA_FWD_PROF");
++            return v != nullptr && v[0] != ' ' && v[0] != '0';
++        }();
++        return on;
++    }
++
++    void ensure_init() {
++        if (inited) return;
++        for (int i = 0; i < 8; ++i) CUDA_CHECK(cudaEventCreate(&ev[i]));
++        CUDA_CHECK(cudaMalloc(&stats_dev, sizeof(Stats)));
++        inited = true;
++    }
++
++    void mark(int idx, cudaStream_t s) {
++        if (!pending) return;
++        CUDA_CHECK(cudaEventRecord(ev[idx], s));
++    }
++};
++
++inline PrunedFwdProf& pruned_prof_state() noexcept {
++    static thread_local PrunedFwdProf s{};
++    return s;
++}
++
+ template <int H, bool IsTopK, int k_m_cap, bool EmitProb>
+ void launch_multi_stages(const __nv_bfloat16* x_bf16, int m, int pass1_ctas, int n_cands,
+                          bool use_s8, int top_k, float softcap, bool round_bf16_out,
+                          const weights::Dense& w, const Index& idx, unsigned filter_grid,
+                          const ScratchView& sv, Stream stream) {
+     launch_pass1_m<H, k_m_cap, EmitProb>(m, pass1_ctas, use_s8, softcap, idx, sv, stream);
++    pruned_prof_state().mark(2, stream);
+     launch_seed_step<IsTopK>(static_cast<unsigned>(m), x_bf16, w, n_cands, top_k, softcap,
+                              round_bf16_out, sv, stream);
++    pruned_prof_state().mark(3, stream);
+     filter_kernel<3><<<filter_grid, 256, 0, stream>>>(
+         idx.r3_w, sv.est, m, idx.rows, sv.hdr, sv.surv3_rows, sv.surv3_masks);
+     CUDA_CHECK(cudaGetLastError());
++    pruned_prof_state().mark(4, stream);
++    pruned_prof_state().mark(5, stream);
+     launch_refine3<H, k_m_cap>(m, pass1_ctas, use_s8, idx, sv, stream);
++    pruned_prof_state().mark(6, stream);
+ }
+ 
+ template <int H, bool IsTopK, bool EmitProb>
+@@ -3473,6 +4108,21 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+     const unsigned filter_grid =
+         static_cast<unsigned>(std::min(pass1_ctas, (rows + 255) / 256));
+     const unsigned prep_threads = static_cast<unsigned>((idx.cols / 256) * 32);
++    const bool do_prof = PrunedFwdProf::enabled() && m >= 1 && m <= PrunedFwdProf::k_max_m;
++    if (do_prof) {
++        auto& pp = pruned_prof_state();
++        pp.ensure_init();
++        pp.pending = true;
++        pp.cur_m = m;
++        pp.cur_rows = rows;
++        pp.cur_cols = idx.cols;
++        pp.cur_ctas = pass1_ctas;
++        pp.cur_fmt = static_cast<int>(w.format);
++        pp.cur_lay = static_cast<int>(w.layout);
++        pp.cur_s8 = use_s8;
++        if (stats_dev == nullptr) stats_dev = pp.stats_dev;
++        pp.mark(0, stream);
++    }
+ 
+     if (use_s8) {
+         prep_query_kernel<H, true><<<static_cast<unsigned>(m), prep_threads, 0, stream>>>(
+@@ -3482,6 +4132,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+             x_bf16, m, idx.cols, idx.mu, sv.hdr);
+     }
+     CUDA_CHECK(cudaGetLastError());
++    pruned_prof_state().mark(1, stream);
+ 
+     if (m == 1) {
+         const auto* p01 = reinterpret_cast<const uint4*>(idx.plane01);
+@@ -3489,21 +4140,34 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
          const auto* m01 = reinterpret_cast<const float2*>(idx.meta01);
          const dim3 grid(static_cast<unsigned>(pass1_ctas));
  
@@ -2082,8 +2261,39 @@ index 09ae3546..a3d9ca70 100644
 +            }
          }
          CUDA_CHECK(cudaGetLastError());
++        pruned_prof_state().mark(2, stream);
  
-@@ -3595,9 +4188,16 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+         launch_seed_step<IsTopK>(1u, x_bf16, w, n_cands, top_k, softcap, round_bf16_out, sv,
+                                  stream);
++        pruned_prof_state().mark(3, stream);
+ 
+         filter_kernel<2><<<filter_grid, 256, 0, stream>>>(
+             idx.r2_w, sv.est, 1, rows, sv.hdr, sv.surv2_rows, sv.surv2_masks);
+         CUDA_CHECK(cudaGetLastError());
++        pruned_prof_state().mark(4, stream);
+ 
+         if (use_s8) {
+             refine_plane2_s8_m1_kernel<H><<<grid, 256, 0, stream>>>(
+@@ -3515,8 +4179,10 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+                 sv.surv3_masks);
+         }
+         CUDA_CHECK(cudaGetLastError());
++        pruned_prof_state().mark(5, stream);
+ 
+         launch_refine3<H, 1>(1, pass1_ctas, use_s8, idx, sv, stream);
++        pruned_prof_state().mark(6, stream);
+     } else if (m == 2) {
+         launch_multi_stages<H, IsTopK, 2, EmitProb>(x_bf16, m, pass1_ctas, n_cands, use_s8, top_k,
+                                                     softcap, round_bf16_out, w, idx, filter_grid,
+@@ -3583,6 +4249,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+             ? std::min(std::max(pass1_ctas, current_device_caps().sms * 4),
+                        std::max(1, (rows + 7) / 8))
+             : pass1_ctas;
++    if (do_prof) pruned_prof_state().cur_fin = fin_ctas;
+     const dim3 fin_grid(static_cast<unsigned>(fin_ctas));
+     dispatch_fmt_layout(w, [&](auto fmt_tag, auto layout_tag) {
+         constexpr weights::DenseFormat k_fmt = decltype(fmt_tag)::value;
+@@ -3595,24 +4262,32 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
          } else {
              (void)top_k;
              (void)round_bf16_out;
@@ -2103,7 +2313,9 @@ index 09ae3546..a3d9ca70 100644
          }
      });
      CUDA_CHECK(cudaGetLastError());
-@@ -3606,13 +4206,13 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
++    pruned_prof_state().mark(7, stream);
+ }
+ 
  template <int H>
  void set_pass_carveout() {
      if constexpr (H > 0 && H <= 2304) {
@@ -2119,6 +2331,66 @@ index 09ae3546..a3d9ca70 100644
                                          cudaFuncAttributePreferredSharedMemoryCarveout, 100));
          CUDA_CHECK(cudaFuncSetAttribute(pass1_plane012_s8_kernel<H, 8, true>,
                                          cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+@@ -3714,4 +4389,46 @@ void topk(const void* x_bf16, int m, int top_k, const weights::Dense& w, const I
+     });
+ }
+ 
++
++bool flush_fwd_prof(char* out_buf, std::size_t out_cap) noexcept {
++    auto& pp = pruned_prof_state();
++    if (!pp.pending) return false;
++    pp.pending = false;
++    const int m = pp.cur_m;
++    if (m < 1 || m > PrunedFwdProf::k_max_m) return false;
++    for (int i = 0; i < 7; ++i) {
++        float ms = 0.0f;
++        if (cudaEventElapsedTime(&ms, pp.ev[i], pp.ev[i + 1]) == cudaSuccess) {
++            pp.sum[m][i] += static_cast<double>(ms);
++        }
++    }
++    Stats hs{};
++    if (pp.stats_dev != nullptr) {
++        (void)cudaMemcpy(&hs, pp.stats_dev, sizeof(Stats), cudaMemcpyDeviceToHost);
++    }
++    pp.surv[m][0] += static_cast<double>(hs.surv2_rows);
++    pp.surv[m][1] += static_cast<double>(hs.surv3_rows);
++    pp.surv[m][2] += static_cast<double>(hs.surv4_rows);
++    const int n = ++pp.cnt[m];
++    if (!(n == 1 || n == 3 || n == 5 || (n % 10) == 0)) return false;
++    const double dn = static_cast<double>(n);
++    double tot = 0.0;
++    double avg[7];
++    for (int i = 0; i < 7; ++i) {
++        avg[i] = pp.sum[m][i] / dn;
++        tot += avg[i];
++    }
++    if (out_buf != nullptr && out_cap > 0) {
++        std::snprintf(
++            out_buf, out_cap,
++            "pruned_prof(m=%d n=%d mma=%s ctas=%d fin=%d fmt=%d lay=%d H=%d V=%d): "
++            "prep=%.3f pass1=%.3f seed=%.3f filt=%.3f ref2=%.3f ref3=%.3f ver=%.3f sum=%.3fms "
++            "surv=%.0f/%.0f/%.0f",
++            m, n, pp.cur_s8 ? "s8" : "b1", pp.cur_ctas, pp.cur_fin, pp.cur_fmt, pp.cur_lay,
++            pp.cur_cols, pp.cur_rows, avg[0], avg[1], avg[2], avg[3], avg[4], avg[5], avg[6], tot,
++            pp.surv[m][0] / dn, pp.surv[m][1] / dn, pp.surv[m][2] / dn);
++    }
++    return true;
++}
++
+ }  // namespace seppia::kernels::head::pruned
+diff --git a/src/kernels/head/pruned_unembed.h b/src/kernels/head/pruned_unembed.h
+index 3be6ec4b..b5c5fff4 100644
+--- a/src/kernels/head/pruned_unembed.h
++++ b/src/kernels/head/pruned_unembed.h
+@@ -290,4 +290,8 @@ void topk(const void* x_bf16, int m, int top_k, const weights::Dense& w, const I
+           int32_t* ids_out, float* vals_out, const Workspace& ws, Stream stream,
+           Stats* stats_dev = nullptr, bool round_bf16_out = true);
+ 
++// When SEPPIA_FWD_PROF=1, formats and clears the last pruned_unembed sub-stage breakdown
++// (must be called after stream/event sync so no extra GPU sync is injected into fp_head).
++bool flush_fwd_prof(char* out_buf, std::size_t out_cap) noexcept;
++
+ }  // namespace seppia::kernels::head::pruned
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
 index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
@@ -3637,7 +3909,7 @@ index fa6e6a45..5f309cb6 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..a8b10b3c 100644
+index 4f9331c9..56cacc95 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -22,6 +22,8 @@
@@ -3649,7 +3921,7 @@ index 4f9331c9..a8b10b3c 100644
  #include <cmath>
  #include <cstring>
  #include <string>
-@@ -32,6 +34,131 @@
+@@ -32,6 +34,187 @@
  namespace seppia::models::qwen4 {
  namespace {
  
@@ -3690,11 +3962,28 @@ index 4f9331c9..a8b10b3c 100644
 +    std::array<int, k_max_ev> bkt{};
 +    std::array<double, fp_count> sum[k_max_rows + 1]{};
 +    std::array<int, k_max_rows + 1> cnt{};
++    // Sub-breakdown of fp_head: [0]=hc, [1]=lm, [2]=commit, [3]=bg_join, [4]=io
++    std::array<cuda::Event, 6> hev{};
++    bool h_has[6]{};
++    double hsum[k_max_rows + 1][5]{};
++    const char* cur_head_path = "none";
++    int cur_pruned_ready = 0;
++    int cur_lm_fmt = 0;
++    int cur_lm_lay = 0;
++    int cur_bg_proj = 0;
++    int cur_is_mega = 0;
++    int cur_is_batch = 0;
 +
 +    void ensure_init() {
 +        if (inited) return;
 +        for (int i = 0; i < k_max_ev; ++i) ev[i] = cuda::Event::create(cudaEventDefault);
++        for (int i = 0; i < 6; ++i) hev[i] = cuda::Event::create(cudaEventDefault);
 +        inited = true;
++    }
++    void head_mark(int idx, cudaStream_t s) {
++        if (!active || idx < 0 || idx >= 6) return;
++        hev[idx].record(s);
++        h_has[idx] = true;
 +    }
 +    void begin(int rows, cudaStream_t s) {
 +        if (rows < 1 || rows > k_max_rows) {
@@ -3709,6 +3998,14 @@ index 4f9331c9..a8b10b3c 100644
 +        bkt[0] = -1;
 +        ev[0].record(s);
 +        n_ev = 1;
++        for (int i = 0; i < 6; ++i) h_has[i] = false;
++        cur_head_path = "none";
++        cur_pruned_ready = 0;
++        cur_lm_fmt = 0;
++        cur_lm_lay = 0;
++        cur_bg_proj = 0;
++        cur_is_mega = 0;
++        cur_is_batch = 0;
 +    }
 +    void mark(int bucket, cudaStream_t s) {
 +        if (!active) return;
@@ -3742,8 +4039,17 @@ index 4f9331c9..a8b10b3c 100644
 +            const int b = bkt[i];
 +            if (b >= 0 && b < fp_count) sum[cur_rows][b] += static_cast<double>(ms);
 +        }
++        for (int i = 0; i < 5; ++i) {
++            if (h_has[i] && h_has[i + 1]) {
++                float ms = 0.0f;
++                CUDA_CHECK(cudaEventElapsedTime(&ms, hev[i].get(), hev[i + 1].get()));
++                hsum[cur_rows][i] += static_cast<double>(ms);
++            }
++        }
 +        const int n = ++cnt[cur_rows];
 +        active = false;
++        char pbuf[512];
++        const bool has_pruned_prof = kernels::head::pruned::flush_fwd_prof(pbuf, sizeof(pbuf));
 +        if (n == 1 || n == 3 || n == 5 || (n % 10) == 0) {
 +            char buf[768];
 +            int off = std::snprintf(buf, sizeof(buf), "fwd_prof(rows=%d n=%d):", cur_rows, n);
@@ -3759,7 +4065,25 @@ index 4f9331c9..a8b10b3c 100644
 +                              " sum=%.3fms", tot);
 +            }
 +            log::info(buf);
++            if (h_has[0] && h_has[5]) {
++                const double dn = static_cast<double>(n);
++                const double hc = hsum[cur_rows][0] / dn;
++                const double lm = hsum[cur_rows][1] / dn;
++                const double cm = hsum[cur_rows][2] / dn;
++                const double bg = hsum[cur_rows][3] / dn;
++                const double io = hsum[cur_rows][4] / dn;
++                char hbuf[384];
++                std::snprintf(
++                    hbuf, sizeof(hbuf),
++                    "head_prof(rows=%d n=%d path=%s pr=%d fmt=%d lay=%d bg=%d mega=%d batch=%d): "
++                    "hc=%.3f lm=%.3f commit=%.3f bg_join=%.3f io=%.3f sum=%.3fms",
++                    cur_rows, n, cur_head_path, cur_pruned_ready, cur_lm_fmt, cur_lm_lay,
++                    cur_bg_proj, cur_is_mega, cur_is_batch, hc, lm, cm, bg, io,
++                    hc + lm + cm + bg + io);
++                log::info(hbuf);
++            }
 +        }
++        if (has_pruned_prof) log::info(pbuf);
 +    }
 +};
 +
@@ -3777,11 +4101,15 @@ index 4f9331c9..a8b10b3c 100644
 +    if (fp_enabled() && fp_state().active) fp_state().mark(bucket, s);
 +}
 +
++inline void fp_head_mark(int idx, cudaStream_t s) {
++    if (fp_enabled() && fp_state().active) fp_state().head_mark(idx, s);
++}
++
 +
  bool prepare_shared_x(nn::Ctx& c, nn::Tensor<const __nv_bfloat16> x,
                        std::initializer_list<const weights::Dense*> ws) {
      if (c.is_measuring() || x.rows <= 0 || x.rows > kernels::dense::k_max_batch_decode_m) {
-@@ -1310,6 +1437,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
+@@ -1310,6 +1493,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
  }
  
  HcPrefillCache Qwen4Runtime::init_hc_prefill_cache(nn::Ctx& c, int tokens) const {
@@ -3790,7 +4118,7 @@ index 4f9331c9..a8b10b3c 100644
      const int hidden = model_.hidden;
      const int hc_count = eff_hc_count(model_);
      const int hc_lowrank = eff_hc_lowrank(model_);
-@@ -1938,11 +2067,13 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
+@@ -1938,11 +2123,13 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
                            lw.gdn.norm_w, core_out.data, q8.qs, q8.ds, nullptr,
                            batch_slots->slots_dev, batch_slots->bucket_slots, tokens, banks,
                            c.stream, ba_stride, batch_slots->slot_trees_dev)
@@ -3806,7 +4134,7 @@ index 4f9331c9..a8b10b3c 100644
          }
          emit_attn_out(c, lw.gdn.out, core_out, out, out_q8, hc_write);
          return out;
-@@ -2337,6 +2468,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -2337,6 +2524,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                               k.data, v.data, tokens, rope_pos0, pos_dev, mrope_thw, tree_depth);
              }
              if (fork_idx) state_->join_event.wait(main_stream);
@@ -3814,7 +4142,7 @@ index 4f9331c9..a8b10b3c 100644
              qsa_prep_idx(c, lw, model_, d, proj, proj.idx_src, q_idx.data, k_idx.data, tokens, pos0,
                           pos_dev, any_sparse, tree_depth);
              if (direct_kv) {
-@@ -2392,6 +2524,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -2392,6 +2580,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                   .block_table = block_table, .max_pages = state_->max_pages_per_slot,
                   .shape = shape, .sms = cfg_.facts.sms},
                  c.stream);
@@ -3822,7 +4150,7 @@ index 4f9331c9..a8b10b3c 100644
          }
      } else {
          qsa_run_prefill_slices(c, *state_, lw, model_, d, shape, full_idx, proj, slices, is_packed,
-@@ -2448,8 +2581,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2448,8 +2637,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
      auto shared_gate = c.alloc<__nv_bfloat16>(tokens, lw.moe.shared_gate_inp.rows);
      const kernels::moe::SharedExpert sh_spec{lw.moe.shared_gate, lw.moe.shared_up,
                                               lw.moe.shared_down, shared_out.data};
@@ -3837,7 +4165,7 @@ index 4f9331c9..a8b10b3c 100644
          kernels::moe::supports_fused_s8tc_shared_decode(lw.moe.experts, sh_spec, tokens, shape);
      const bool fused_s8tc = !use_prefill_moe && can_s8tc;
      const bool fused_nvfp4 = !use_prefill_moe && !fused_s8tc && can_nvfp4;
-@@ -2634,6 +2772,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2634,6 +2828,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
  
          const int32_t* const exec_idx =
              (use_spill_moe || cache.active()) ? slot_idx.data : top_idx.data;
@@ -3845,7 +4173,7 @@ index 4f9331c9..a8b10b3c 100644
          const auto* x_u16 = reinterpret_cast<const uint16_t*>(x.data);
          const float* moe_slots_f32 = nullptr;
          const bool fused_nvfp4_hc_write =
-@@ -2684,6 +2823,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2684,6 +2879,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                                          0, c.stream, use_pdl);
              }
          }
@@ -3853,7 +4181,7 @@ index 4f9331c9..a8b10b3c 100644
          if (!use_sh9 && !split_moe_fill) {
              if (fork_shared) {
                  if (!early_aux_fork) launch_forked_shared();
-@@ -2692,6 +2832,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2692,6 +2888,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                  run_shared(c);
              }
          }
@@ -3861,7 +4189,7 @@ index 4f9331c9..a8b10b3c 100644
          if (fused_nvfp4_hc_write) {
              kernels::moe::down_nvfp4_bf16tc_hc_write(
                  reinterpret_cast<const uint16_t*>(up_act.data), tokens, exec_idx, top_wts.data,
-@@ -2715,6 +2856,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2715,6 +2912,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                        hc_state.data, moe_acc.data, nullptr, shared_out.data, shared_gate.data,
                        inject_w, next_norm_w, hc_norm_out.data, tokens, hidden, hc_count,
                        model_.rms_norm_eps, c.stream, q8.qs, q8.ds, cvec_dir);
@@ -3869,7 +4197,7 @@ index 4f9331c9..a8b10b3c 100644
          if (hc_cache != nullptr) hc_cache->valid = false;
          return;
      }
-@@ -2796,6 +2938,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2796,6 +2994,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
      if (lw.has_ple) {
          run_ple_layer(c, lw, hc_state, tokens, deferred, ple_tokens_dev, slot_id, prefill_slices,
                        batch_slots);
@@ -3877,7 +4205,7 @@ index 4f9331c9..a8b10b3c 100644
          hc_norm_valid = false;
          hc_q8_valid = false;
          if (hc_cache != nullptr) hc_cache->valid = false;
-@@ -2829,6 +2972,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2829,6 +3028,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_attn_q8, attn_taps, num_taps_, prev_slot,
                              x_q8_ready, hc_cache);
@@ -3885,7 +4213,7 @@ index 4f9331c9..a8b10b3c 100644
          const weights::Dense& attn_out_w = lw.full_attn ? lw.qsa.o : lw.gdn.out;
          const bool use_hc_write =
              hc_cache == nullptr && !is_prefill && hc_count == k_hc_count &&
-@@ -2864,6 +3008,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2864,6 +3064,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
              }
              hc_norm_valid = true;
          }
@@ -3893,7 +4221,7 @@ index 4f9331c9..a8b10b3c 100644
      }
  
      {
-@@ -2883,6 +3028,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2883,6 +3084,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_mlp_q8, nullptr, 0, -1, x_q8_ready,
                              hc_cache);
@@ -3901,7 +4229,7 @@ index 4f9331c9..a8b10b3c 100644
          bool next_q8 = false;
          const edit::Visit mlp_edit = edit_plan_.mlp_at(layer_idx);
          const float* const cvec_dir = mlp_edit.has_steer() ? mlp_edit.steer_vec : nullptr;
-@@ -2968,7 +3114,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2968,7 +3170,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const bool is_batch = (key.mode == StepKind::batch_verify);
      const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
@@ -3921,7 +4249,7 @@ index 4f9331c9..a8b10b3c 100644
      const int capture_slots =
          is_batch ? std::min<int>({state_->max_slots, rows,
                                    std::max<int>(1, static_cast<int>(key.bucket_slots))})
-@@ -2983,7 +3141,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2983,7 +3197,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
  
      if (!c.is_measuring()) {
@@ -3930,7 +4258,7 @@ index 4f9331c9..a8b10b3c 100644
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
                                         sizeof(StepInDev), cudaMemcpyDefault, c.stream));
              cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-@@ -3030,11 +3188,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3030,11 +3244,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const int64_t* const pos_dev =
          is_batch ? nullptr : (state_->step_in_dev ? state_->step_in_dev->pos : nullptr);
  
@@ -3946,7 +4274,7 @@ index 4f9331c9..a8b10b3c 100644
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -3075,7 +3236,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3075,7 +3292,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
              : -1;
      bool bg_proj_launched = false;
  
@@ -3956,7 +4284,7 @@ index 4f9331c9..a8b10b3c 100644
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                    hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
                    hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
-@@ -3091,6 +3253,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3091,6 +3309,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          }
      }
  
@@ -3968,17 +4296,86 @@ index 4f9331c9..a8b10b3c 100644
      static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
      const bool solo_seal_wide =
          !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
-@@ -3100,6 +3267,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3100,6 +3323,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      if (!is_batch && !solo_seal_wide && !c.is_measuring()) {
          seal_step_all_layers(rows, bt0, c.stream);
      }
 +    fp_mark(fp_seal, c.stream);
++    fp_head_mark(0, c.stream);
  
      const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
      uint16_t* const head_taps = (last_slot >= 0) ? taps_out : nullptr;
-@@ -3264,24 +3432,31 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3109,6 +3334,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                                             : nn::Tensor<const __nv_bfloat16>{},
+                               nullptr, hc_q8_valid, false, head_taps, num_taps_, last_slot,
+                               dummy_q8, hc_cache_ptr);
++    fp_head_mark(1, c.stream);
+ 
+     const auto use_s8tc_head = [&](int top_k) noexcept -> bool {
+         return models::select_head_path(
+@@ -3125,6 +3351,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+     const auto emit_pruned_or_s8tc = [&](int top_k, int32_t* ids_dst, float* vals_dst) {
+         auto sc = c.scope();
+         if (use_s8tc_head(top_k)) {
++            if (fp_enabled() && fp_state().active) {
++                fp_state().cur_head_path = (top_k == 1) ? "s8tc_q6k_argmax" : "s8tc_q6k_topk";
++            }
+             auto ws = c.alloc_ws(kernels::dense::s8tc_q6k_topk_scratch_bytes(
+                 rows, weights_->lm_head.cols, model_.vocab_size, top_k));
+             if (!c.is_measuring()) {
+@@ -3143,6 +3372,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                                      max_chunk, model_.vocab_size))
+                                : nn::Workspace{};
+         if (c.is_measuring()) return;
++        if (fp_enabled() && fp_state().active) {
++            fp_state().cur_head_path = (top_k == 1) ? "pruned_argmax" : "pruned_topk";
++        }
+         const kernels::head::pruned::Workspace pws =
+             need_wide_ws ? kernels::head::pruned::Workspace{wide_ws_buf.data, wide_ws_buf.bytes}
+                          : state_->pruned_unembed.ws;
+@@ -3220,6 +3452,12 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                                                             batch_slot_trees_dev);
+             }
+         }
++        if (fp_enabled() && fp_state().active &&
++            std::strcmp(fp_state().cur_head_path, "none") == 0) {
++            fp_state().cur_head_path =
++                (key.head_kind == StepHeadKind::prefill_last) ? "prefill_last" : "dense_lm_head";
++        }
++        fp_head_mark(2, c.stream);
+         if (!c.is_measuring()) {
+             const kernels::SlotTreeCommit* const commits_dev =
+                 batch_slot_trees_dev != nullptr ? state_->batch_sampler.slot_tree_commits_dev()
+@@ -3228,6 +3466,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                                        state_->batch_sampler.slot_accepted_tokens_dev(),
+                                        commits_dev, capture_slots, c.stream);
+         }
++        fp_head_mark(3, c.stream);
+     } else {
+         if (key.head_kind == StepHeadKind::pruned_argmax) {
+             emit_pruned_or_s8tc(1,
+@@ -3237,8 +3476,10 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+         } else if (key.head_kind == StepHeadKind::pruned_topk) {
+             emit_pruned_or_s8tc(k_graph_top_k, state_->dev_topk_ids, state_->dev_topk_vals);
+         } else {
++            if (fp_enabled() && fp_state().active) fp_state().cur_head_path = "dense_lm_head";
+             make_lm_head().forward(c, final_h, {state_->dev_logits, rows, model_.vocab_size});
+         }
++        fp_head_mark(2, c.stream);
+ 
+         if (is_solo_mega && !c.is_measuring()) {
+             const auto* tspec = state_->dev_tree_spec;
+@@ -3258,30 +3499,47 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+                 &state_->step_in_dev->solo_args.commit_pos0, &out_dev->tree_commit.count,
+                 &out_dev->tree_commit, taps_out != nullptr, taps_out, true, bt0, c.stream);
+         }
++        fp_head_mark(3, c.stream);
+     }
+ 
+     if (bg_proj_launched) {
          state_->draft_join_event.wait(c.stream);
      }
++    fp_head_mark(4, c.stream);
  
 -    if (!c.is_measuring() && state_->step_io.is_mapped && state_->step_out_dev != nullptr) {
 +    if (!c.is_measuring() && run_post_ple && state_->step_io.is_mapped &&
@@ -3987,8 +4384,16 @@ index 4f9331c9..a8b10b3c 100644
                                     sizeof(StepOutDev), cudaMemcpyDefault, c.stream));
      }
 +    if (fp_enabled() && fp_state().active) {
++        auto& fp = fp_state();
++        fp.cur_pruned_ready = state_->pruned_unembed.ready ? 1 : 0;
++        fp.cur_lm_fmt = static_cast<int>(weights_->lm_head.format);
++        fp.cur_lm_lay = static_cast<int>(weights_->lm_head.layout);
++        fp.cur_bg_proj = bg_proj_launched ? 1 : 0;
++        fp.cur_is_mega = is_solo_mega ? 1 : 0;
++        fp.cur_is_batch = is_batch ? 1 : 0;
++        fp_head_mark(5, c.stream);
 +        fp_mark(fp_head, c.stream);
-+        fp_state().end(c.stream);
++        fp.end(c.stream);
 +    }
  }
  
@@ -4012,7 +4417,7 @@ index 4f9331c9..a8b10b3c 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
                                     sizeof(StepInDev), cudaMemcpyHostToDevice, s));
          state_->ev_in_consumed.record(s);
-@@ -3300,14 +3475,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3300,14 +3558,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
      auto& metric = is_spec_metric ? perf::state().spec_graph : perf::state().decode_graph;
  
      model::GraphCaptureResult replay{};
@@ -4031,7 +4436,7 @@ index 4f9331c9..a8b10b3c 100644
          const bool fb = (replay.status == model::GraphReplay::fallback);
          const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
          if (key.mode == StepKind::solo_drafter_mega) {
-@@ -3328,8 +3504,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3328,8 +3587,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          emit_body();
      }
  
@@ -4042,7 +4447,7 @@ index 4f9331c9..a8b10b3c 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3513,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3596,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
