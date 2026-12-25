@@ -87,7 +87,7 @@ index 22584373..9316fdc2 100644
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index 6b480257..b955bb11 100644
+index 6b480257..d6c42d23 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
 @@ -47,14 +47,14 @@ enum class Kind : uint8_t {
@@ -107,6 +107,28 @@ index 6b480257..b955bb11 100644
  
  enum class Mode : uint8_t {
      distribution,
+@@ -71,6 +71,7 @@ struct SlotCaps {
+     int max_neural_slots = 0;
+     int max_suffix_slots = 0;
+     std::size_t neural_slot_bytes = 0;
++    std::size_t neural_checkpoint_bytes = 0;
+ 
+     constexpr int max_slots() const noexcept {
+         return max_neural_slots > max_suffix_slots ? max_neural_slots : max_suffix_slots;
+@@ -281,6 +282,13 @@ class Drafter {
+     virtual void warm_slots(std::span<const int> /*slot_counts*/, int /*verify_row_cap*/,
+                             Stream /*stream*/, std::size_t /*vram_floor_bytes*/ = 0) {}
+     virtual void reset_slot(int32_t /*slot_id*/, Stream /*stream*/) {}
++    virtual void init_slot_checkpoints(int /*count*/) {}
++    virtual void save_slot_checkpoint(int32_t /*id*/, int32_t /*slot_id*/, int /*prefix_tokens*/,
++                                      Stream /*stream*/) {}
++    virtual bool restore_slot_checkpoint(int32_t /*id*/, int32_t /*slot_id*/, int /*prefix_tokens*/,
++                                         Stream /*stream*/) {
++        return false;
++    }
+     virtual void retain_slot_prefix(int32_t /*slot_id*/, int /*prefix_tokens*/, Stream /*stream*/) {}
+     virtual void observe_slot(int32_t /*slot_id*/, int /*start_pos*/,
+                               std::span<const int32_t> /*tokens*/,
 diff --git a/include/seppia/edit.h b/include/seppia/edit.h
 index 65db5870..a5ab99b9 100644
 --- a/include/seppia/edit.h
@@ -957,7 +979,7 @@ index 97913918..de4197b1 100644
                            expected_pages,
                        "KvPool::verify_invariants: seal checkpoint page count mismatch");
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index e8c02894..29d15aea 100644
+index e8c02894..ad7203e9 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -733,6 +733,8 @@ void Loop::try_admit_waiting() {
@@ -1000,15 +1022,36 @@ index e8c02894..29d15aea 100644
      } else if (start_pos == 0) {
          fence_park_slot(models::SlotRef{slot_id, models::SlotKind::active});
          runtime_.reset_slot(slot_id);
-@@ -1037,6 +1047,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -1025,7 +1035,16 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+     sync_slot_pages(slot_id);
+     spec_gate_.bind_slot(slot_id, req->id);
+     slot_guard.spec_bound = true;
+-    if (drafter_ != nullptr) drafter_->reset_slot(slot_id, runtime_.stream());
++    bool drafter_restored = false;
++    if (drafter_ != nullptr) {
++        runtime_.sync_pending_draft_prompt();
++        const Stream stream = runtime_.stream();
++        drafter_->reset_slot(slot_id, stream);
++        if (!tier_hit && match.checkpoint_slot >= 0 && start_pos > 0) {
++            drafter_restored = drafter_->restore_slot_checkpoint(match.checkpoint_slot, slot_id,
++                                                                 start_pos, stream);
++        }
++    }
+ 
+     const std::vector<int32_t> pen_hist =
+         plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
+@@ -1037,8 +1056,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      ar->all_tokens = std::move(full_tokens);
      ar->target_prefill_tokens = static_cast<int>(ar->all_tokens.size());
      ar->prefill_pos = start_pos;
 +    ar->first_logits_dev = prompt_logits;
      ar->seq_tokens = start_pos;
      ar->kv_synced_tokens = start_pos;
++    if (drafter_restored) ar->neural_synced_pos = start_pos;
      ar->is_prefilling = true;
-@@ -1191,18 +1202,24 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+ 
+     if (drafter_ != nullptr && start_pos > 0) {
+@@ -1191,18 +1212,24 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
          batch_spec_.checkpoint_slots > 0) {
@@ -1042,7 +1085,7 @@ index e8c02894..29d15aea 100644
              }
          }
      }
-@@ -1256,8 +1273,10 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1256,8 +1283,10 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
  
      if (split.split_to_save > 0 && batch_spec_.checkpoint_slots > 0) {
          if (kv::is_sealed(runtime_.kv_format())) {
@@ -1054,7 +1097,7 @@ index e8c02894..29d15aea 100644
              const KvPoolStats ks = kv_pool_.stats();
              const int evictable_cached =
                  std::max(0, ks.cached_unpinned_pages - ks.active_pinned_checkpoint_pages);
-@@ -1270,9 +1289,17 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1270,9 +1299,17 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          }
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
@@ -1073,7 +1116,7 @@ index e8c02894..29d15aea 100644
          if (ck.is_newly_attached) {
              CheckpointSave save(kv_pool_, ck.checkpoint_slot);
              if (ck.evicted.has_value()) {
-@@ -1293,6 +1320,9 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1293,9 +1330,19 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              fence_park_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint});
              runtime_.copy_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
                                 models::SlotRef{active_req.slot_id, models::SlotKind::active});
@@ -1083,7 +1126,17 @@ index e8c02894..29d15aea 100644
              if (!ck.tail_dst_pages.empty()) {
                  runtime_.copy_kv_pages(ck.tail_dst_pages, ck.tail_src_pages);
              }
-@@ -1430,6 +1460,12 @@ void Loop::step_prefill(ActiveReq& ar) {
++            if (drafter_ != nullptr && drafter_->slot_caps().neural_checkpoint_bytes > 0) {
++                const bool draft_synced = active_req.neural_synced_pos == split.split_to_save;
++                if (draft_synced) runtime_.sync_pending_draft_prompt();
++                drafter_->save_slot_checkpoint(ck.checkpoint_slot, active_req.slot_id,
++                                               draft_synced ? split.split_to_save : 0,
++                                               runtime_.stream());
++            }
+             save.commit();
+         }
+         if (ck.checkpoint_slot >= 0) {
+@@ -1430,6 +1477,12 @@ void Loop::step_prefill(ActiveReq& ar) {
          return;
      }
  
@@ -1108,6 +1161,18 @@ index 6aa7aafc..2a89d0d6 100644
      if (store_ == nullptr || cfg_.cache_isolation == tier::CacheIsolation::off) return;
      if (evicted.checkpoint_slot < 0 || evicted.matched_tokens < cfg_.min_park_tokens) return;
      if (evicted.page_ids.empty() || evicted.tokens.empty()) return;
+diff --git a/src/engine/plan.cpp b/src/engine/plan.cpp
+index 5c31e956..2ec37bbd 100644
+--- a/src/engine/plan.cpp
++++ b/src/engine/plan.cpp
+@@ -391,6 +391,7 @@ PoolPlanResult init_runtime_pool(models::ModelRuntime& runtime, draft::Drafter*
+     runtime.init_batch_pool(res.pool);
+     if (drafter != nullptr) {
+         drafter->init_slots(res.fitted_neural_slots, res.fitted_suffix_slots, runtime.stream());
++        drafter->init_slot_checkpoints(res.pool.checkpoint_slots);
+     }
+     return res;
+ }
 diff --git a/src/gpu/device.cpp b/src/gpu/device.cpp
 index a9a5bcb7..b641d20a 100644
 --- a/src/gpu/device.cpp
@@ -1221,6 +1286,60 @@ index 21772e81..322549a8 100644
      const uint64_t node_mask = prefix_bitmask_u64(n);
  
      uint64_t parent_u64 = ~0ULL;
+diff --git a/src/kernels/head/pruned_unembed.cu b/src/kernels/head/pruned_unembed.cu
+index 09ae3546..cac4e032 100644
+--- a/src/kernels/head/pruned_unembed.cu
++++ b/src/kernels/head/pruned_unembed.cu
+@@ -2791,7 +2791,7 @@ refine_plane3_s8_wide_kernel(int m_count, const uint2* __restrict__ plane3,
+     }
+ }
+ 
+-template <weights::DenseFormat Fmt, weights::DenseLayout Layout>
++template <weights::DenseFormat Fmt, weights::DenseLayout Layout, bool EmitProb = false>
+ __global__ void __launch_bounds__(256, 2)
+ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, weights::Dense w,
+                        float softcap, ScratchHeader* __restrict__ hdr,
+@@ -2886,7 +2886,8 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
+                      ? -1
+                      : static_cast<int32_t>(unpack_argmax_index(bp));
+     }
+-    if (max_prob_out != nullptr) {
++    if constexpr (EmitProb) {
++      if (max_prob_out != nullptr) {
+         for (int r = wid; r < m_count; r += 8) {
+             const unsigned long long bp = __ldcg(&hdr->best_packed[r]);
+             const float hn = hdr->h_norm[r];
+@@ -2919,6 +2920,10 @@ verify_finalize_kernel(const __nv_bfloat16* __restrict__ x_bf16, int m_count, we
+                 }
+             }
+         }
++      }
++    } else {
++        (void)pass1_ctas;
++        (void)max_prob_out;
+     }
+     if (threadIdx.x == 0 && stats_dev != nullptr) {
+         stats_dev->surv2_rows = (m_count == 1) ? hdr->surv2_count : static_cast<uint32_t>(w.rows);
+@@ -3595,7 +3600,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+         } else {
+             (void)top_k;
+             (void)round_bf16_out;
+-            verify_finalize_kernel<k_fmt, k_layout><<<fin_grid, 256, 0, stream>>>(
++            verify_finalize_kernel<k_fmt, k_layout, EmitProb><<<fin_grid, 256, 0, stream>>>(
+                 x_bf16, m, w, softcap, sv.hdr, sv.surv4_rows, sv.surv4_masks, ids_out, stats_dev,
+                 pass1_ctas, EmitProb ? vals_out : nullptr);
+         }
+@@ -3606,6 +3611,10 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+ template <int H>
+ void set_pass_carveout() {
+     if constexpr (H > 0 && H <= 2304) {
++        CUDA_CHECK(cudaFuncSetAttribute(pass1_plane012_b1_kernel<H, 4, false>,
++                                        cudaFuncAttributePreferredSharedMemoryCarveout, 100));
++        CUDA_CHECK(cudaFuncSetAttribute(refine_plane3_b1_kernel<H, 4>,
++                                        cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+         CUDA_CHECK(cudaFuncSetAttribute(pass1_plane012_b1_kernel<H, 8, false>,
+                                         cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+         CUDA_CHECK(cudaFuncSetAttribute(pass1_plane012_b1_kernel<H, 8, true>,
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
 index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
@@ -1528,7 +1647,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..e81bba15 100644
+index 3fc4afcc..c469b22a 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -228,7 +228,7 @@ class DFlash2 final : public draft::Drafter {
@@ -1540,7 +1659,19 @@ index 3fc4afcc..e81bba15 100644
                 cfg_.selector_top_k <= k_max_top_k;
      }
      void set_tree_config(const draft::TreeConfig& cfg) noexcept override;
-@@ -301,6 +301,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -243,6 +243,11 @@ class DFlash2 final : public draft::Drafter {
+     void warm_slots(std::span<const int> slot_counts, int verify_row_cap, Stream stream,
+                     std::size_t vram_floor_bytes = 0) override;
+     void reset_slot(int32_t slot_id, Stream stream) override;
++    void init_slot_checkpoints(int count) override;
++    void save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                              Stream stream) override;
++    bool restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                                 Stream stream) override;
+     void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override;
+     void observe_slot(int32_t slot_id, int start_token_pos, std::span<const int32_t> tokens,
+                       const uint16_t* taps_bf16_dev, Stream stream) override;
+@@ -301,6 +306,7 @@ class DFlash2 final : public draft::Drafter {
      float min_confidence_ = 0.0f;
      float step_cost_ratio_ = 0.0f;
      float c0_ratio_ = 0.0f;
@@ -1548,6 +1679,313 @@ index 3fc4afcc..e81bba15 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
+@@ -378,8 +384,18 @@ class DFlash2 final : public draft::Drafter {
+     bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
+                                ShortlistState& out_state) const noexcept;
+ 
++    struct SlotCheckpoint {
++        int prefix_tokens = 0;
++        bool has_solo_shortlist = false;
++        ShortlistState shortlist{};
++    };
++
++    std::byte* slot_checkpoint_ptr(std::size_t index) const noexcept;
++
+     ShortlistState ckpt_shortlist_{};
+     std::vector<int32_t> ckpt_ctx_meta_;
++    cuda::DeviceBuffer slot_checkpoint_rings_;
++    std::vector<SlotCheckpoint> slot_checkpoints_;
+ 
+     std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
+     std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
+diff --git a/src/models/common/dflash2/kernels/q4_topk.cu b/src/models/common/dflash2/kernels/q4_topk.cu
+index 766495a5..49e1d395 100644
+--- a/src/models/common/dflash2/kernels/q4_topk.cu
++++ b/src/models/common/dflash2/kernels/q4_topk.cu
+@@ -3,6 +3,7 @@
+ 
+ #include "core/check.h"
+ #include "core/cuda_check.h"
++#include "core/os.h"
+ #include "kernels/common/convert.cuh"
+ #include "kernels/common/l2.cuh"
+ #include "kernels/common/mma.cuh"
+@@ -23,6 +24,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <mutex>
+ 
+ namespace seppia::dflash2::kernels {
+ namespace {
+@@ -635,6 +637,189 @@ __device__ __forceinline__ void q4_mma_block_step(uint32_t qx, uint32_t qy, uint
+     }
+ }
+ 
++
++template <int M>
++__device__ __forceinline__ void q4_mma_block_smem_step(
++    uint32_t qx, uint32_t qy, uint32_t d_bits,
++    const int32_t (&sm_qs)[64][M][9], const float (&sm_d)[64][M], int blk, int rg, int t, int col0,
++    int col1, float& acc0, float& acc1, float& acc2, float& acc3) {
++    const uint32_t a[4] = {
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 0) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 0) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 4) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 4) & 0x0F0F0F0Fu), 0x08080808)),
++    };
++    const uint32_t b0 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][t]) : 0u;
++    const uint32_t b1 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][4 + t]) : 0u;
++    int32_t d_int[4] = {0, 0, 0, 0};
++    seppia::kernels::mma_m16n8k32_s8(d_int, a, b0, b1);
++
++    const float2 dw = __half22float2(*reinterpret_cast<const __half2*>(&d_bits));
++    const float xd0 = (col0 < M) ? sm_d[blk][col0] : 0.0f;
++    const float xd1 = (col1 < M) ? sm_d[blk][col1] : 0.0f;
++    acc0 = fmaf(dw.x * xd0, static_cast<float>(d_int[0]), acc0);
++    acc1 = fmaf(dw.x * xd1, static_cast<float>(d_int[1]), acc1);
++    acc2 = fmaf(dw.y * xd0, static_cast<float>(d_int[2]), acc2);
++    acc3 = fmaf(dw.y * xd1, static_cast<float>(d_int[3]), acc3);
++}
++
++template <int M, seppia::kernels::l2::Evict Evict>
++__global__ void __launch_bounds__(128, 4)
++q4_topk_mma_smem_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, int prefix_vocab,
++                        int top_k, const int32_t* __restrict__ q8_qs,
++                        const float* __restrict__ q8_d, float* __restrict__ stage_vals,
++                        int32_t* __restrict__ stage_ids, int q4_blocks, int total_chunks,
++                        uint32_t zero_opaque) {
++    constexpr int k_warps = 4;
++    constexpr int k_threads = k_warps * 32;
++    __shared__ int32_t sm_qs[64][M][9];
++    __shared__ float sm_d[64][M];
++    __shared__ float sm_red[2][k_warps][M][17];
++    __shared__ float sm_vals[M][k_q4_max_top_k];
++    __shared__ int32_t sm_ids[M][k_q4_max_top_k];
++    __shared__ float sm_kth_v[M];
++    __shared__ int32_t sm_kth_i[M];
++
++    const int tid = static_cast<int>(threadIdx.x);
++    const int nblocks = cols >> 5;
++    const int n_pairs = nblocks >> 1;
++    for (int i = tid; i < M * top_k; i += k_threads) {
++        const int pm = i / top_k;
++        const int pk = i - pm * top_k;
++        sm_vals[pm][pk] = -INFINITY;
++        sm_ids[pm][pk] = 0x7FFFFFFF;
++    }
++    if (tid < M) {
++        sm_kth_v[tid] = -INFINITY;
++        sm_kth_i[tid] = 0x7FFFFFFF;
++    }
++    pdl_wait_fenced(zero_opaque);
++    for (int i = tid; i < nblocks * M * 8; i += k_threads) {
++        const int blk = i / (8 * M);
++        const int rem = i - blk * (8 * M);
++        const int h4 = rem / (4 * M);
++        const int r2 = rem - h4 * (4 * M);
++        sm_qs[blk][r2 >> 2][h4 * 4 + (r2 & 3)] = pdl_ldg_dep_i32(q8_qs + i);
++    }
++    for (int i = tid; i < nblocks * M; i += k_threads) {
++        const int blk = i / M;
++        const int pm = i - blk * M;
++        sm_d[blk][pm] = pdl_ldg_dep_f32(q8_d + i);
++    }
++    __syncthreads();
++
++    const int warp = tid >> 5;
++    const int lane = tid & 31;
++    const int rg = lane >> 2;
++    const int t = lane & 3;
++    const int col0 = 2 * t;
++    const int col1 = col0 + 1;
++    const int p0 = (warp * n_pairs) >> 2;
++    const int p1 = ((warp + 1) * n_pairs) >> 2;
++    const int n_tiles = (prefix_vocab + 15) >> 4;
++    const int tile_stride = static_cast<int>(gridDim.x);
++    const uint64_t wpol = seppia::kernels::l2::policy<Evict>();
++    const int mi = tid >> 4;
++    const int ri = tid & 15;
++    const int half_w = mi & 1;
++
++    int iter = 0;
++    for (int tile_idx = static_cast<int>(blockIdx.x); tile_idx < n_tiles;
++         tile_idx += tile_stride, ++iter) {
++        const uint8_t* row_base = reinterpret_cast<const uint8_t*>(q4_tiles) +
++                                  static_cast<std::size_t>(tile_idx) *
++                                      static_cast<std::size_t>(nblocks) * k_q4_tile_bytes;
++        const auto* pairs = reinterpret_cast<const Q4BlockTile2K*>(row_base);
++        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
++        if (p0 < p1) {
++            uint4 q_cur = seppia::kernels::l2::ld_stream<Evict>(&pairs[p0].q[lane], wpol);
++            uint2 d_cur = seppia::kernels::ld_ro_weight_u32x2(&pairs[p0].d[rg]);
++#pragma unroll 4
++            for (int p = p0; p < p1; ++p) {
++                uint4 q_next{};
++                uint2 d_next{};
++                if (p + 1 < p1) {
++                    q_next = seppia::kernels::l2::ld_stream<Evict>(&pairs[p + 1].q[lane], wpol);
++                    d_next = seppia::kernels::ld_ro_weight_u32x2(&pairs[p + 1].d[rg]);
++                }
++                q4_mma_block_smem_step<M>(q_cur.x, q_cur.y, d_cur.x, sm_qs, sm_d, p * 2, rg, t,
++                                          col0, col1, acc0, acc1, acc2, acc3);
++                q4_mma_block_smem_step<M>(q_cur.z, q_cur.w, d_cur.y, sm_qs, sm_d, p * 2 + 1, rg, t,
++                                          col0, col1, acc0, acc1, acc2, acc3);
++                q_cur = q_next;
++                d_cur = d_next;
++            }
++        }
++
++        const int st = iter & 1;
++        if (col0 < M) {
++            sm_red[st][warp][col0][rg] = acc0;
++            sm_red[st][warp][col0][rg + 8] = acc2;
++        }
++        if (col1 < M) {
++            sm_red[st][warp][col1][rg] = acc1;
++            sm_red[st][warp][col1][rg + 8] = acc3;
++        }
++        __syncthreads();
++
++        const int r0 = tile_idx * 16;
++        const int row_id = r0 + ri;
++        const bool active = (mi < M) && (row_id < prefix_vocab);
++        const float sum = active ? ((sm_red[st][0][mi][ri] + sm_red[st][1][mi][ri]) +
++                                    (sm_red[st][2][mi][ri] + sm_red[st][3][mi][ri]))
++                                 : -INFINITY;
++        const bool beat =
++            active && seppia::kernels::common::topk_better(sum, row_id, sm_kth_v[mi], sm_kth_i[mi]);
++        const uint32_t hit = __ballot_sync(0xFFFFFFFFu, beat);
++        if (hit != 0u) {
++            if (active) sm_red[st][0][mi][ri] = sum;
++            __syncwarp();
++            const uint32_t m_bits = (hit >> (half_w * 16)) & 0xFFFFu;
++            if (ri == 0 && m_bits != 0u) {
++                uint32_t bits = m_bits;
++                while (bits != 0u) {
++                    const int k_idx = __ffs(static_cast<int>(bits)) - 1;
++                    bits &= (bits - 1u);
++                    seppia::kernels::common::insert_topk_smem(sm_vals[mi], sm_ids[mi], top_k,
++                                                              sm_red[st][0][mi][k_idx], r0 + k_idx);
++                }
++                sm_kth_v[mi] = sm_vals[mi][top_k - 1];
++                sm_kth_i[mi] = sm_ids[mi][top_k - 1];
++            }
++        }
++    }
++
++    __syncthreads();
++    pdl_launch_dependents();
++
++    const int active_blocks = static_cast<int>(gridDim.x);
++    for (int i = tid; i < M * top_k; i += k_threads) {
++        const int pm = i / top_k;
++        const int pk = i - pm * top_k;
++        const std::size_t off =
++            (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
++             static_cast<std::size_t>(blockIdx.x)) *
++                static_cast<std::size_t>(top_k) +
++            static_cast<std::size_t>(pk);
++        stage_vals[off] = sm_vals[pm][pk];
++        stage_ids[off] = sm_ids[pm][pk];
++    }
++    for (int pad_chunk = active_blocks + static_cast<int>(blockIdx.x); pad_chunk < q4_blocks;
++         pad_chunk += active_blocks) {
++        for (int i = tid; i < M * top_k; i += k_threads) {
++            const int pm = i / top_k;
++            const int pk = i - pm * top_k;
++            const std::size_t off =
++                (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
++                 static_cast<std::size_t>(pad_chunk)) *
++                    static_cast<std::size_t>(top_k) +
++                static_cast<std::size_t>(pk);
++            stage_vals[off] = -INFINITY;
++            stage_ids[off] = 0x7FFFFFFF;
++        }
++    }
++}
++
+ template <int MB, seppia::kernels::l2::Evict Evict>
+ #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ < 13
+ __global__ void __launch_bounds__(256, MB >= 4 ? 1 : 2)
+@@ -1010,6 +1195,52 @@ void launch_q4_topk_ksplit(const Q4BlockTile* q4_tiles, int k, int prefix_vocab,
+     }
+ }
+ 
++
++template <int M>
++void launch_q4_topk_smem_m(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int top_k,
++                           const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
++                           int32_t* stage_ids, int q4_blocks, int total_chunks, bool use_l2,
++                           Stream stream) {
++    const int active_blocks = pick_q4_wave_blocks(prefix_vocab, q4_blocks, 1);
++    if (use_l2) {
++        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::first>,
++                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
++                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
++                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
++    } else {
++        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::none>,
++                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
++                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
++                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
++    }
++}
++
++template <int MM>
++void prewarm_q4_smem_m() noexcept {
++    (void)cudaFuncSetAttribute(
++        reinterpret_cast<const void*>(
++            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::first>),
++        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
++    (void)cudaFuncSetAttribute(
++        reinterpret_cast<const void*>(
++            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::none>),
++        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
++}
++
++void prewarm_q4_smem_attributes() {
++    static std::once_flag once;
++    std::call_once(once, [] {
++        prewarm_q4_smem_m<2>();
++        prewarm_q4_smem_m<3>();
++        prewarm_q4_smem_m<4>();
++        prewarm_q4_smem_m<5>();
++        prewarm_q4_smem_m<6>();
++        prewarm_q4_smem_m<7>();
++        prewarm_q4_smem_m<8>();
++        (void)cudaGetLastError();
++    });
++}
++
+ }  // namespace
+ 
+ bool supports_compact_q4_head(const weights::Dense& w) noexcept {
+@@ -1111,7 +1342,23 @@ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles,
+         const dim3 qgrid(static_cast<unsigned>((chunk * nblocks + 3) / 4));
+         CUDA_CHECK(pdl_launch(quantize_x_q8_1_dflash2_kernel<true>, qgrid, dim3(128), 0, stream,
+                               pdl, x_p, chunk, k, nblocks, qs_p, d_p, 0u));
+-        if (chunk <= 8) {
++        static const bool use_q4_smem = env::flag("SEPPIA_DFLASH2_Q4_SMEM").value_or(true);
++        if (use_q4_smem && chunk >= 2 && chunk <= 8 && nblocks <= 64 && (nblocks & 1) == 0) {
++            cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
++            if (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess &&
++                cap_status == cudaStreamCaptureStatusNone) {
++                prewarm_q4_smem_attributes();
++            }
++            switch (chunk) {
++                case 2: launch_q4_topk_smem_m<2>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 3: launch_q4_topk_smem_m<3>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 4: launch_q4_topk_smem_m<4>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 5: launch_q4_topk_smem_m<5>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 6: launch_q4_topk_smem_m<6>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 7: launch_q4_topk_smem_m<7>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 8: launch_q4_topk_smem_m<8>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++            }
++        } else if (chunk <= 8) {
+             launch_q4_topk_ksplit<1>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+                                      q4_blocks, total_chunks, use_l2, stream);
+         } else if (chunk <= 16) {
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
 index a28379ce..d9c4df52 100644
 --- a/src/models/common/dflash2/load.cpp
@@ -1594,6 +2032,92 @@ index a28379ce..d9c4df52 100644
              const int keep_pruned = (chosen_tier >= 0) ? (chosen_tier + 1) : 0;
              if (keep_pruned < pruned_tiers) {
                  tiers_[static_cast<std::size_t>(keep_pruned)] =
+diff --git a/src/models/common/dflash2/slots.cpp b/src/models/common/dflash2/slots.cpp
+index 70fd00d9..d7ca7a7b 100644
+--- a/src/models/common/dflash2/slots.cpp
++++ b/src/models/common/dflash2/slots.cpp
+@@ -45,6 +45,7 @@ draft::SlotCaps DFlash2::slot_caps() const noexcept {
+     caps.max_neural_slots = slots_initialized_ ? slot_count_ : k_max_batch_draft_slots;
+     caps.max_suffix_slots = 0;
+     caps.neural_slot_bytes = kv_ring_bytes_;
++    caps.neural_checkpoint_bytes = kv_ring_bytes_;
+     return caps;
+ }
+ 
+@@ -335,6 +336,73 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
+     extra_kv_rings_[static_cast<std::size_t>(slot_id - 1)].zero_async(stream);
+ }
+ 
++std::byte* DFlash2::slot_checkpoint_ptr(std::size_t index) const noexcept {
++    if (index == 0) return checkpoint_buf_;
++    return static_cast<std::byte*>(slot_checkpoint_rings_.data()) + (index - 1u) * kv_ring_bytes_;
++}
++
++void DFlash2::init_slot_checkpoints(int count) {
++    const auto n = static_cast<std::size_t>(std::max(0, count));
++    slot_checkpoint_rings_ =
++        n > 1 ? cuda::DeviceBuffer((n - 1u) * kv_ring_bytes_) : cuda::DeviceBuffer{};
++    slot_checkpoints_.assign(n, {});
++}
++
++void DFlash2::save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens, Stream stream) {
++    const auto index = static_cast<std::size_t>(id);
++    if (index >= slot_checkpoints_.size()) return;
++    SlotCheckpoint& saved = slot_checkpoints_[index];
++    saved.prefix_tokens = 0;
++    if (prefix_tokens <= 0 || slot_id < 0 || slot_id >= slot_count_ ||
++        (slot_id == 0 && length_ != prefix_tokens)) {
++        return;
++    }
++
++    last_stream_ = stream;
++    std::byte* const dst = slot_checkpoint_ptr(index);
++    if (dst == nullptr) return;
++    CUDA_CHECK(cudaMemcpyAsync(dst, slot_ring_base(slot_id), kv_ring_bytes_,
++                               cudaMemcpyDeviceToDevice, stream));
++    saved.has_solo_shortlist = slot_id == 0 && num_tiers_ > 1;
++    if (saved.has_solo_shortlist) {
++        saved.shortlist = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
++    }
++    saved.prefix_tokens = prefix_tokens;
++}
++
++bool DFlash2::restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                                      Stream stream) {
++    const auto index = static_cast<std::size_t>(id);
++    if (index >= slot_checkpoints_.size() || prefix_tokens <= 0 || slot_id < 0 ||
++        slot_id >= slot_count_) {
++        return false;
++    }
++    const SlotCheckpoint& saved = slot_checkpoints_[index];
++    if (saved.prefix_tokens != prefix_tokens) return false;
++
++    const std::byte* const src = slot_checkpoint_ptr(index);
++    if (src == nullptr) return false;
++    last_stream_ = stream;
++    CUDA_CHECK(cudaMemcpyAsync(slot_ring_base(slot_id), src, kv_ring_bytes_,
++                               cudaMemcpyDeviceToDevice, stream));
++    if (slot_id == 0) {
++        length_ = prefix_tokens;
++        if (saved.has_solo_shortlist) {
++            active_tier_ = saved.shortlist.active_tier;
++            obs_count_ = saved.shortlist.obs_count;
++            win_pos_ = saved.shortlist.win_pos;
++            miss_mask_ = saved.shortlist.miss_mask;
++            hot_cursor_ = saved.shortlist.hot_cursor;
++            hot_ring_ = saved.shortlist.hot_ring;
++            rebuild_hot_mask();
++            for (int t = 0; t < num_tiers_ - 1; ++t) {
++                ++hot_gen_[static_cast<std::size_t>(t)];
++            }
++        }
++    }
++    return true;
++}
++
+ void DFlash2::retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) {
+     last_stream_ = stream;
+     if (slot_id == 0) length_ = std::max(0, prefix_tokens);
 diff --git a/src/models/common/graph.h b/src/models/common/graph.h
 index 09f1aad5..461c4375 100644
 --- a/src/models/common/graph.h
@@ -1669,8 +2193,33 @@ index 0f0d29f0..0fdb56de 100644
          std::string out = tree ? "Tree-DFlash2 (" : "DFlash2 (";
          out.append(short_format_name(plan.drafter_format, false));
          out.append(" · T<=");
+diff --git a/src/models/common/spec/suffix_hybrid.h b/src/models/common/spec/suffix_hybrid.h
+index 45cc31f5..65de1956 100644
+--- a/src/models/common/spec/suffix_hybrid.h
++++ b/src/models/common/spec/suffix_hybrid.h
+@@ -141,6 +141,20 @@ class SuffixHybridMixin : public Base {
+         suffix_pool_.reset_slot(slot_id);
+     }
+ 
++    void init_slot_checkpoints(int count) override {
++        inner_.init_slot_checkpoints(count);
++    }
++
++    void save_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                              Stream stream) override {
++        inner_.save_slot_checkpoint(id, slot_id, prefix_tokens, stream);
++    }
++
++    bool restore_slot_checkpoint(int32_t id, int32_t slot_id, int prefix_tokens,
++                                 Stream stream) override {
++        return inner_.restore_slot_checkpoint(id, slot_id, prefix_tokens, stream);
++    }
++
+     void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override {
+         inner_.retain_slot_prefix(slot_id, prefix_tokens, stream);
+     }
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..5f309cb6 100644
+index fa6e6a45..78af64fd 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1688,7 +2237,7 @@ index fa6e6a45..5f309cb6 100644
 +    if (const auto cap_env = env::integer("SEPPIA_GRAPH_CACHE_CAP"); cap_env && *cap_env > 0) {
 +        step_graphs_.max_entries = static_cast<std::size_t>(*cap_env);
 +    } else if (cfg_.facts.cc() == 87 && cfg_.facts.vram_bytes <= (std::size_t{32} << 30)) {
-+        step_graphs_.max_entries = 12;
++        step_graphs_.max_entries = 16;
 +    }
      const bool use_uva_ple = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !use_uva_ple) {
