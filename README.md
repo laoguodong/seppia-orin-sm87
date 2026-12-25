@@ -4,6 +4,30 @@
 
 这是经过修改的 Seppia，采用 **[Business Source License 1.1](LICENSE)**。用于生产环境前，请阅读许可条款和[第三方声明](THIRD_PARTY_NOTICES.txt)。安装包不含模型权重。
 
+## 最新候选发布版：v0.8.3-orin-rc1（基于 v0.8.3-orin25）
+
+`v0.8.3-orin-rc1` 基于上游 [`sfumato-ai/seppia@2db56b2d`](https://github.com/sfumato-ai/seppia/commit/2db56b2d330acfe5388029bdbba344bc5858c920) 与 Orin SM87 实测版本 `v0.8.3-orin25`（commit [`d09edccd`](https://github.com/laoguodong/seppia-orin-sm87/commit/d09edccd31bedab5ccd9c94b0ac9db608fe64b74)，构建 [Run 51797802278](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51797802278)），在速度与长上下文统一内存余量上均已反超线上 `v0.8.0-orin2`。
+
+- **发布页**：[v0.8.3-orin-rc1 Release](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin-rc1)
+- **推荐启动参数**：`--ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M`
+
+### 与线上 `v0.8.0-orin2` 板端实测对比
+
+| 指标 | 线上 `v0.8.0-orin2` | **`v0.8.3-orin-rc1` (`orin25`)** | 变化 |
+|---|---:|---:|---:|
+| 5 场景平均解码速度（tok/s） | 106.02 | **107.20** | **+1.18 tok/s** |
+| `r=1` 全模型前向耗时 `sum`（ms） | 20.730 | **20.274** | **-0.456 ms** |
+| `r=1` 输出层 `head` 耗时（ms） | 1.574 | **1.452** | **-0.122 ms** |
+| `m1_avg` 单步均耗时（ms） | — | **21.17** | `m=1` 3-plane 融合实测 `-0.190 ms/call` |
+| `pruned_unembed` 误回退 | — | **`fb=none`（0 回退）** | 消除 `post_close_ban` 回退 |
+| `POST_LONG` 剩余 `MemAvailable` | ~1.35 GiB | **2.145 GiB** | **约 +810 MiB**，`evict=0` |
+
+### `v0.8.3-orin-rc1` 默认参数与内置优化
+
+- **输出层零回退与 `m=1` 三平面融合**：通过 `single_banned_token()` 快速路径解决 `ThinkingBudgetConstraint::Phase::post_close_ban` 触发 `dense_lm_head` 误回退（`fb=none`）；默认开启 `SEPPIA_ORIN_M1_PLANE012=1`（设为 `0` 可回退 2-plane 对照），将 `m=1` 路由至三平面融合流水线 `pass1_plane012 + filter<3> + refine_plane3`，消除多余 `refine_plane2`。
+- **MoE 与投机解码默认参数**：`SEPPIA_ORIN_IQ4_UP=3`，DFlash2 默认 `step_cost=0.080`、`c0=0.76`、`p0_min=0.48`、`cum_floor=0.38`、`ema_gate=1.80`。
+- **Direct-PLE 与统一内存保护**：默认启用 `split_ple=true`、`warm_ple_anchor_cache_async`、`skip_fuse_wl=true`、`q4_smem=on`、`step_graphs_.max_entries=12`、`ckpt_slots=4/28`，维持 `Swap=0` 下长文 `nvmap_used <= 26,110,000K` 与 `GLIBC <= 2.31` 兼容。
+
 ## 选哪个版本
 
 在 32 GB Orin 上，**IQ4_XS 权重重排 + Quant Mind** 使用同一套 Qwen4 35B A3B 主模型，两次正式测试的解码中位数分别为 **79.90 和 79.84 tok/s**。合并 24 次单请求解码后，中位数为 **79.84 tok/s**，比上一版 IQ4_XS 优化高 2.68%，比同期 v0.7 高 11.69%。目前尚未稳定超过 100 tok/s。
