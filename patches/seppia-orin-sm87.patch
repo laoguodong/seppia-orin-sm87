@@ -1651,7 +1651,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..b786c472 100644
+index 3fc4afcc..2de253c3 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -74,6 +74,8 @@ struct DeviceParams {
@@ -1684,7 +1684,7 @@ index 3fc4afcc..b786c472 100644
      void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override;
      void observe_slot(int32_t slot_id, int start_token_pos, std::span<const int32_t> tokens,
                        const uint16_t* taps_bf16_dev, Stream stream) override;
-@@ -301,6 +308,17 @@ class DFlash2 final : public draft::Drafter {
+@@ -301,6 +308,27 @@ class DFlash2 final : public draft::Drafter {
      float min_confidence_ = 0.0f;
      float step_cost_ratio_ = 0.0f;
      float c0_ratio_ = 0.0f;
@@ -1692,17 +1692,27 @@ index 3fc4afcc..b786c472 100644
 +    float cum_floor_ = 0.0f;
 +    float ema_gate_ = 1.80f;
 +    float ema_accept_ = 3.0f;
++    float prev_acc_ = 3.0f;
++    float last_acc_ = 3.0f;
 +    int ema_rounds_ = 0;
 +    bool allow_tree_mode_ = true;
++    void reset_ema_state() noexcept {
++        ema_accept_ = 3.0f;
++        prev_acc_ = 3.0f;
++        last_acc_ = 3.0f;
++        ema_rounds_ = 0;
++    }
 +    bool strict_curve_active() const noexcept {
 +        if (p0_min_ <= 0.0f && cum_floor_ <= 0.0f) return false;
 +        if (ema_gate_ <= 0.0f) return true;
-+        return ema_rounds_ >= 3 && ema_accept_ < ema_gate_;
++        if (ema_rounds_ < 2) return false;
++        const float recent2 = 0.5f * (prev_acc_ + last_acc_);
++        return std::min(ema_accept_, recent2) < ema_gate_;
 +    }
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-@@ -378,8 +396,22 @@ class DFlash2 final : public draft::Drafter {
+@@ -378,8 +406,22 @@ class DFlash2 final : public draft::Drafter {
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
  
@@ -1726,7 +1736,7 @@ index 3fc4afcc..b786c472 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..4efcf7dd 100644
+index a15d940f..b6b4f963 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -3,6 +3,7 @@
@@ -1762,30 +1772,30 @@ index a15d940f..4efcf7dd 100644
      if (use_tree) {
          const int max_nodes_tier = (target_nodes <= 16) ? 0 : 1;
          if (use_cuda_graphs_ && graph_ready_) {
-@@ -573,6 +578,8 @@ void DFlash2::reset(Stream stream) {
+@@ -573,6 +578,7 @@ void DFlash2::reset(Stream stream) {
      preprojected_rows_ = 0;
      preprojected_row_index_count_ = 0;
      has_checkpoint_ = false;
-+    ema_accept_ = 3.0f;
-+    ema_rounds_ = 0;
++    reset_ema_state();
      obs_count_ = 0;
      win_pos_ = 0;
      miss_mask_.fill(0u);
-@@ -597,6 +604,8 @@ void DFlash2::reset(Stream stream) {
+@@ -597,6 +603,7 @@ void DFlash2::reset(Stream stream) {
  void DFlash2::note_prompt(std::span<const int32_t> tokens, const uint16_t* taps_bf16_dev,
                            int start_token_pos, Stream stream) {
      last_stream_ = stream;
-+    ema_accept_ = 3.0f;
-+    ema_rounds_ = 0;
++    reset_ema_state();
      if (tokens.empty()) return;
      observe_tokens(tokens);
      if (taps_bf16_dev == nullptr) return;
-@@ -625,6 +634,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -625,6 +632,11 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
      observe_tokens(verified_tokens);
  
      const int commit_rows = static_cast<int>(verified_tokens.size());
 +    const float obs_acc = static_cast<float>(std::max(0, commit_rows - 1));
-+    ema_accept_ = 0.75f * ema_accept_ + 0.25f * obs_acc;
++    prev_acc_ = last_acc_;
++    last_acc_ = obs_acc;
++    ema_accept_ = 0.60f * ema_accept_ + 0.40f * obs_acc;
 +    ++ema_rounds_;
      const int commit_start = first_verified_pos - 1;
      const int next_pos = commit_start + commit_rows;
@@ -1810,12 +1820,11 @@ index a15d940f..4efcf7dd 100644
          }
          sync_active_shortlist(stream);
          commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
-@@ -910,6 +924,8 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -910,6 +924,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
-+    ema_accept_ = 3.0f;
-+    ema_rounds_ = 0;
++    reset_ema_state();
      active_tier_ = ckpt_shortlist_.active_tier;
      obs_count_ = ckpt_shortlist_.obs_count;
      win_pos_ = ckpt_shortlist_.win_pos;
@@ -2232,10 +2241,10 @@ index 766495a5..49e1d395 100644
                                       q4_blocks, total_chunks, use_l2, stream);
          } else if (chunk <= 16) {
 diff --git a/src/models/common/dflash2/kernels/select_walk.cu b/src/models/common/dflash2/kernels/select_walk.cu
-index 57eef2e4..88943c89 100644
+index 57eef2e4..e2981488 100644
 --- a/src/models/common/dflash2/kernels/select_walk.cu
 +++ b/src/models/common/dflash2/kernels/select_walk.cu
-@@ -35,6 +35,35 @@ __device__ __forceinline__ void bellman_step(float step_prob, int slot, float st
+@@ -35,6 +35,39 @@ __device__ __forceinline__ void bellman_step(float step_prob, int slot, float st
      if (cum_surv <= best_rate * step_cost_ratio) sm_stop = 1;
  }
  
@@ -2254,16 +2263,20 @@ index 57eef2e4..88943c89 100644
 +    }
 +    constexpr float k_cal = 0.95f;
 +    cum_surv *= step_prob * k_cal;
++    if (slot > 0 && cum_surv < cum_floor) {
++        sm_stop = 1;
++        return;
++    }
 +    exp_toks += cum_surv;
 +    const int k = slot + 1;
-+    const float tk = (k < 8) ? k_t_ms[k] : (k_t_ms[7] + static_cast<float>(k - 7) * 2.1f);
++    const float tk = (k < 8) ? k_t_ms[k] : (k_t_ms[7] + static_cast<float>(k - 7) * 2.0f);
 +    const float rate = exp_toks / tk;
 +    if (rate > best_rate) {
 +        best_rate = rate;
 +        best_k = k;
 +    }
-+    const float dt = (k + 1 < 8) ? (k_t_ms[k + 1] - tk) : 2.1f;
-+    if (cum_surv <= best_rate * dt || cum_surv < cum_floor) {
++    const float dt = (k + 1 < 8) ? (k_t_ms[k + 1] - tk) : 2.0f;
++    if (cum_surv <= best_rate * dt) {
 +        sm_stop = 1;
 +    }
 +}
@@ -2271,7 +2284,7 @@ index 57eef2e4..88943c89 100644
  __device__ __forceinline__ bool warp_argmax_scores(const float* sm_scores, int top_k, int lane,
                                                     float val, float& best_val, int& best_idx) {
      const bool any_nan = (__any_sync(0xFFFFFFFFu, (lane < top_k) && (val != val)) != 0);
-@@ -80,7 +109,9 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+@@ -80,7 +113,9 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                       float conf_threshold, const int32_t* __restrict__ top_k_dev,
                       const float* __restrict__ top_p_dev, const uint64_t* __restrict__ seed_dev,
                       int32_t* __restrict__ sparse_ids_out, float* __restrict__ sparse_probs_out,
@@ -2282,7 +2295,7 @@ index 57eef2e4..88943c89 100644
      constexpr int k_warps = 16;
      const int tid = static_cast<int>(threadIdx.x);
      const int warp = tid >> 5;
-@@ -173,7 +204,11 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+@@ -173,7 +208,11 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                      draft_tokens_out[slot] = chosen;
                      sm_pred_tok = chosen;
                      if (adaptive) {
@@ -2295,7 +2308,7 @@ index 57eef2e4..88943c89 100644
                                       best_rate, best_k, sm_stop);
                      }
                  }
-@@ -203,8 +238,21 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+@@ -203,8 +242,21 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                      draft_tokens_out[slot] = chosen;
                      sm_pred_tok = chosen;
                      if (adaptive) {
@@ -2319,7 +2332,7 @@ index 57eef2e4..88943c89 100644
                      }
                  }
              }
-@@ -337,7 +385,8 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
+@@ -337,7 +389,8 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
                     float* draft_confidences_out, float conf_threshold, Stream stream,
                     const int32_t* top_k_dev, const float* top_p_dev, const uint64_t* seed_dev,
                     int32_t* sparse_ids_out, float* sparse_probs_out, float step_cost_ratio,
@@ -2329,7 +2342,7 @@ index 57eef2e4..88943c89 100644
      SEPPIA_CHECK(cand_ids != nullptr && unary_logits != nullptr && h_sel != nullptr &&
                       pred_codebook.data != nullptr && succ_codebook.data != nullptr &&
                       draft_tokens_out != nullptr,
-@@ -356,7 +405,7 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
+@@ -356,7 +409,7 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
                                    top_k, rank, post_softcap, draft_tokens_out, draft_count_out,
                                    draft_confidences_out, conf_threshold, top_k_dev, top_p_dev,
                                    seed_dev, sparse_ids_out, sparse_probs_out, step_cost_ratio,
@@ -2418,7 +2431,7 @@ index a28379ce..b7d5f14e 100644
              if (keep_pruned < pruned_tiers) {
                  tiers_[static_cast<std::size_t>(keep_pruned)] =
 diff --git a/src/models/common/dflash2/slots.cpp b/src/models/common/dflash2/slots.cpp
-index 70fd00d9..c6219914 100644
+index 70fd00d9..f7cfdebf 100644
 --- a/src/models/common/dflash2/slots.cpp
 +++ b/src/models/common/dflash2/slots.cpp
 @@ -4,12 +4,16 @@
@@ -2446,7 +2459,7 @@ index 70fd00d9..c6219914 100644
      return caps;
  }
  
-@@ -335,9 +340,153 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
+@@ -335,9 +340,149 @@ void DFlash2::reset_slot(int32_t slot_id, Stream stream) {
      extra_kv_rings_[static_cast<std::size_t>(slot_id - 1)].zero_async(stream);
  }
  
@@ -2570,10 +2583,7 @@ index 70fd00d9..c6219914 100644
 +                               cudaMemcpyDeviceToDevice, stream));
 +    if (slot_id == 0) {
 +        length_ = prefix_tokens;
-+        if (slot_id == 0) {
-+            ema_accept_ = 3.0f;
-+            ema_rounds_ = 0;
-+        }
++        reset_ema_state();
 +        if (saved.has_solo_shortlist) {
 +            active_tier_ = saved.shortlist.active_tier;
 +            obs_count_ = saved.shortlist.obs_count;
@@ -2595,8 +2605,7 @@ index 70fd00d9..c6219914 100644
 -    if (slot_id == 0) length_ = std::max(0, prefix_tokens);
 +    if (slot_id == 0) {
 +        length_ = std::max(0, prefix_tokens);
-+        ema_accept_ = 3.0f;
-+        ema_rounds_ = 0;
++        reset_ema_state();
 +    }
  }
  
@@ -3430,7 +3439,7 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..9039aa6c 100644
+index e18cfce6..a62e0f2e 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,8 @@
@@ -3740,7 +3749,15 @@ index e18cfce6..9039aa6c 100644
      if (!fast_greedy) {
          nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
                                    state_->decode_scratch.capacity_bytes(), stream_.get());
-@@ -442,6 +682,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -386,6 +626,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             tree_meta_queued = true;
+         }
+     };
++    warm_ple_anchor_cache_async(*state_, *weights_, anchor);
+     draft::Proposal prop = drafter.propose(anchor, pos, sampler.params.temperature,
+                                            next_draft_seed(), stream_.get());
+     queue_tree_meta(prop);
+@@ -442,6 +683,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
  
      std::array<int32_t, k_max_step_rows + 1> batch_tokens{};
      std::array<int32_t, k_max_step_rows + 1> committed{};
@@ -3752,7 +3769,15 @@ index e18cfce6..9039aa6c 100644
  
      auto stage_deferred_in = [&](int round_pos, int next_bank, int active_rows) -> StepInDev& {
          wait_step_in_consumed();
-@@ -882,6 +1127,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -590,6 +836,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             }
+             anchor = post_tok;
+             sync_tree_mode(supports_tree_verify && !constraint->is_active());
++            warm_ple_anchor_cache_async(*state_, *weights_, anchor);
+             prop = drafter.propose(anchor, pos, sampler.params.temperature, next_draft_seed(),
+                                    stream_.get());
+             queue_tree_meta(prop);
+@@ -882,6 +1129,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  }
              }
  
@@ -3773,7 +3798,7 @@ index e18cfce6..9039aa6c 100644
              if (k_draft == 0) {
                  flush_pending_gdn_if_needed(stream_.get());
                  int32_t single_tok = 0;
-@@ -890,9 +1149,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -890,9 +1151,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
                      set_inputs(tok_arr, round_pos);
                      ensure_kv_capacity(round_pos + 1);
                      stage_embed_if_host(tok_arr);
@@ -3793,7 +3818,7 @@ index e18cfce6..9039aa6c 100644
                      }
                      const StepGraphKey key{
                          1,
-@@ -901,7 +1169,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -901,7 +1171,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
                          1,
                      };
@@ -3810,7 +3835,7 @@ index e18cfce6..9039aa6c 100644
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
                          state_->step_in_in_flight = false;
-@@ -939,6 +1215,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -939,6 +1217,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  modifier.commit(std::span<const int32_t>(&single_tok, 1), stream_.get());
                  ++stats.generated_tokens;
                  ++stats.rounds;
@@ -3823,7 +3848,7 @@ index e18cfce6..9039aa6c 100644
                  const bool hit_stop = is_stop_token(single_tok, stop_ids);
                  const bool hit_len = stats.generated_tokens >= max_new_tokens;
                  const bool hit_ctx = pos >= state_->max_ctx;
-@@ -953,9 +1235,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -953,9 +1237,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  anchor = single_tok;
                  sync_tree_mode(supports_tree_verify &&
                                 !(constraint != nullptr && constraint->is_active()));
@@ -3837,7 +3862,7 @@ index e18cfce6..9039aa6c 100644
                  queue_tree_meta(prop);
                  high_accept_streak = 0;
                  has_prev_sync_time = false;
-@@ -997,9 +1283,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -997,9 +1285,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
              const std::span<const int32_t> tok_span(batch_tokens.data(),
                                                      static_cast<std::size_t>(exec_rows));
              stage_embed_if_host(tok_span);
@@ -3859,7 +3884,7 @@ index e18cfce6..9039aa6c 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1032,14 +1329,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1331,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -3884,7 +3909,7 @@ index e18cfce6..9039aa6c 100644
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
-@@ -1123,6 +1425,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1123,6 +1427,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
                                             sizeof(kernels::head::AcceptResult),
                                             cudaMemcpyDeviceToHost, stream_.get()));
@@ -3892,7 +3917,7 @@ index e18cfce6..9039aa6c 100644
                  cuda::sync_download(stream_.get());
                  state_->step_in_in_flight = false;
                  accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_draft);
-@@ -1196,6 +1499,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1196,6 +1501,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
          stats.rounds += 1;
          stats.accepted_tokens += keep_round_acc;
          stats.generated_tokens += emit_n;
@@ -3919,7 +3944,7 @@ index e18cfce6..9039aa6c 100644
  
          const std::span<const int32_t> emit_span(committed.data(), static_cast<std::size_t>(emit_n));
          const bool pre_cancel = cancel.is_requested();
-@@ -1225,6 +1548,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1225,6 +1550,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  commit_solo_seal_wide_slots(*state_, model_, keep_acc + 1, stream_.get());
              }
          }
@@ -3927,7 +3952,7 @@ index e18cfce6..9039aa6c 100644
  
          shift_slot_ple_prev(
              0, std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(keep_acc + 1)));
-@@ -1248,6 +1572,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1248,6 +1574,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
              drafter.finish_round(
                  std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
                  nullptr, taps_dev, round_pos + 1, stream_.get());
@@ -3935,7 +3960,7 @@ index e18cfce6..9039aa6c 100644
              bool hit_cancel = pre_cancel || (on_tokens && !emit_span.empty() && !on_tokens(emit_span));
              stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len, hit_ctx);
              break;
-@@ -1271,10 +1596,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1271,10 +1598,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  std::span<const int16_t>(round_gdn_commit.path,
                                           static_cast<std::size_t>(round_len)));
          }
