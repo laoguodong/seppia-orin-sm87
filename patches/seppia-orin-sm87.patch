@@ -1628,292 +1628,6 @@ index 3fc4afcc..e81bba15 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-diff --git a/src/models/common/dflash2/kernels/q4_topk.cu b/src/models/common/dflash2/kernels/q4_topk.cu
-index 766495a5..53ca2e9d 100644
---- a/src/models/common/dflash2/kernels/q4_topk.cu
-+++ b/src/models/common/dflash2/kernels/q4_topk.cu
-@@ -3,6 +3,7 @@
- 
- #include "core/check.h"
- #include "core/cuda_check.h"
-+#include "core/os.h"
- #include "kernels/common/convert.cuh"
- #include "kernels/common/l2.cuh"
- #include "kernels/common/mma.cuh"
-@@ -23,6 +24,7 @@
- #include <cmath>
- #include <cstddef>
- #include <cstdint>
-+#include <mutex>
- 
- namespace seppia::dflash2::kernels {
- namespace {
-@@ -635,6 +637,188 @@ __device__ __forceinline__ void q4_mma_block_step(uint32_t qx, uint32_t qy, uint
-     }
- }
- 
-+template <int M>
-+__device__ __forceinline__ void q4_mma_block_smem_step(
-+    uint32_t qx, uint32_t qy, uint32_t d_bits,
-+    const int32_t (&sm_qs)[64][M][9], const float (&sm_d)[64][M], int blk, int rg, int t, int col0,
-+    int col1, float& acc0, float& acc1, float& acc2, float& acc3) {
-+    const uint32_t a[4] = {
-+        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 0) & 0x0F0F0F0Fu), 0x08080808)),
-+        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 0) & 0x0F0F0F0Fu), 0x08080808)),
-+        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 4) & 0x0F0F0F0Fu), 0x08080808)),
-+        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 4) & 0x0F0F0F0Fu), 0x08080808)),
-+    };
-+    const uint32_t b0 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][t]) : 0u;
-+    const uint32_t b1 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][4 + t]) : 0u;
-+    int32_t d_int[4] = {0, 0, 0, 0};
-+    seppia::kernels::mma_m16n8k32_s8(d_int, a, b0, b1);
-+
-+    const float2 dw = __half22float2(*reinterpret_cast<const __half2*>(&d_bits));
-+    const float xd0 = (col0 < M) ? sm_d[blk][col0] : 0.0f;
-+    const float xd1 = (col1 < M) ? sm_d[blk][col1] : 0.0f;
-+    acc0 = fmaf(dw.x * xd0, static_cast<float>(d_int[0]), acc0);
-+    acc1 = fmaf(dw.x * xd1, static_cast<float>(d_int[1]), acc1);
-+    acc2 = fmaf(dw.y * xd0, static_cast<float>(d_int[2]), acc2);
-+    acc3 = fmaf(dw.y * xd1, static_cast<float>(d_int[3]), acc3);
-+}
-+
-+template <int M, seppia::kernels::l2::Evict Evict>
-+__global__ void __launch_bounds__(128, 4)
-+q4_topk_mma_smem_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, int prefix_vocab,
-+                        int top_k, const int32_t* __restrict__ q8_qs,
-+                        const float* __restrict__ q8_d, float* __restrict__ stage_vals,
-+                        int32_t* __restrict__ stage_ids, int q4_blocks, int total_chunks,
-+                        uint32_t zero_opaque) {
-+    constexpr int k_warps = 4;
-+    constexpr int k_threads = k_warps * 32;
-+    __shared__ int32_t sm_qs[64][M][9];
-+    __shared__ float sm_d[64][M];
-+    __shared__ float sm_red[2][k_warps][M][17];
-+    __shared__ float sm_vals[M][k_q4_max_top_k];
-+    __shared__ int32_t sm_ids[M][k_q4_max_top_k];
-+    __shared__ float sm_kth_v[M];
-+    __shared__ int32_t sm_kth_i[M];
-+
-+    const int tid = static_cast<int>(threadIdx.x);
-+    const int nblocks = cols >> 5;
-+    const int n_pairs = nblocks >> 1;
-+    for (int i = tid; i < M * top_k; i += k_threads) {
-+        const int pm = i / top_k;
-+        const int pk = i - pm * top_k;
-+        sm_vals[pm][pk] = -INFINITY;
-+        sm_ids[pm][pk] = 0x7FFFFFFF;
-+    }
-+    if (tid < M) {
-+        sm_kth_v[tid] = -INFINITY;
-+        sm_kth_i[tid] = 0x7FFFFFFF;
-+    }
-+    pdl_wait_fenced(zero_opaque);
-+    for (int i = tid; i < nblocks * M * 8; i += k_threads) {
-+        const int blk = i / (8 * M);
-+        const int rem = i - blk * (8 * M);
-+        const int h4 = rem / (4 * M);
-+        const int r2 = rem - h4 * (4 * M);
-+        sm_qs[blk][r2 >> 2][h4 * 4 + (r2 & 3)] = pdl_ldg_dep_i32(q8_qs + i);
-+    }
-+    for (int i = tid; i < nblocks * M; i += k_threads) {
-+        const int blk = i / M;
-+        const int pm = i - blk * M;
-+        sm_d[blk][pm] = pdl_ldg_dep_f32(q8_d + i);
-+    }
-+    __syncthreads();
-+
-+    const int warp = tid >> 5;
-+    const int lane = tid & 31;
-+    const int rg = lane >> 2;
-+    const int t = lane & 3;
-+    const int col0 = 2 * t;
-+    const int col1 = col0 + 1;
-+    const int p0 = (warp * n_pairs) >> 2;
-+    const int p1 = ((warp + 1) * n_pairs) >> 2;
-+    const int n_tiles = (prefix_vocab + 15) >> 4;
-+    const int tile_stride = static_cast<int>(gridDim.x);
-+    const uint64_t wpol = seppia::kernels::l2::policy<Evict>();
-+    const int mi = tid >> 4;
-+    const int ri = tid & 15;
-+    const int half_w = mi & 1;
-+
-+    int iter = 0;
-+    for (int tile_idx = static_cast<int>(blockIdx.x); tile_idx < n_tiles;
-+         tile_idx += tile_stride, ++iter) {
-+        const uint8_t* row_base = reinterpret_cast<const uint8_t*>(q4_tiles) +
-+                                  static_cast<std::size_t>(tile_idx) *
-+                                      static_cast<std::size_t>(nblocks) * k_q4_tile_bytes;
-+        const auto* pairs = reinterpret_cast<const Q4BlockTile2K*>(row_base);
-+        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
-+        if (p0 < p1) {
-+            uint4 q_cur = seppia::kernels::l2::ld_stream<Evict>(&pairs[p0].q[lane], wpol);
-+            uint2 d_cur = seppia::kernels::ld_ro_weight_u32x2(&pairs[p0].d[rg]);
-+#pragma unroll 4
-+            for (int p = p0; p < p1; ++p) {
-+                uint4 q_next{};
-+                uint2 d_next{};
-+                if (p + 1 < p1) {
-+                    q_next = seppia::kernels::l2::ld_stream<Evict>(&pairs[p + 1].q[lane], wpol);
-+                    d_next = seppia::kernels::ld_ro_weight_u32x2(&pairs[p + 1].d[rg]);
-+                }
-+                q4_mma_block_smem_step<M>(q_cur.x, q_cur.y, d_cur.x, sm_qs, sm_d, p * 2, rg, t,
-+                                          col0, col1, acc0, acc1, acc2, acc3);
-+                q4_mma_block_smem_step<M>(q_cur.z, q_cur.w, d_cur.y, sm_qs, sm_d, p * 2 + 1, rg, t,
-+                                          col0, col1, acc0, acc1, acc2, acc3);
-+                q_cur = q_next;
-+                d_cur = d_next;
-+            }
-+        }
-+
-+        const int st = iter & 1;
-+        if (col0 < M) {
-+            sm_red[st][warp][col0][rg] = acc0;
-+            sm_red[st][warp][col0][rg + 8] = acc2;
-+        }
-+        if (col1 < M) {
-+            sm_red[st][warp][col1][rg] = acc1;
-+            sm_red[st][warp][col1][rg + 8] = acc3;
-+        }
-+        __syncthreads();
-+
-+        const int r0 = tile_idx * 16;
-+        const int row_id = r0 + ri;
-+        const bool active = (mi < M) && (row_id < prefix_vocab);
-+        const float sum = active ? ((sm_red[st][0][mi][ri] + sm_red[st][1][mi][ri]) +
-+                                    (sm_red[st][2][mi][ri] + sm_red[st][3][mi][ri]))
-+                                 : -INFINITY;
-+        const bool beat =
-+            active && seppia::kernels::common::topk_better(sum, row_id, sm_kth_v[mi], sm_kth_i[mi]);
-+        const uint32_t hit = __ballot_sync(0xFFFFFFFFu, beat);
-+        if (hit != 0u) {
-+            if (active) sm_red[st][0][mi][ri] = sum;
-+            __syncwarp();
-+            const uint32_t m_bits = (hit >> (half_w * 16)) & 0xFFFFu;
-+            if (ri == 0 && m_bits != 0u) {
-+                uint32_t bits = m_bits;
-+                while (bits != 0u) {
-+                    const int k_idx = __ffs(static_cast<int>(bits)) - 1;
-+                    bits &= (bits - 1u);
-+                    seppia::kernels::common::insert_topk_smem(sm_vals[mi], sm_ids[mi], top_k,
-+                                                              sm_red[st][0][mi][k_idx], r0 + k_idx);
-+                }
-+                sm_kth_v[mi] = sm_vals[mi][top_k - 1];
-+                sm_kth_i[mi] = sm_ids[mi][top_k - 1];
-+            }
-+        }
-+    }
-+
-+    __syncthreads();
-+    pdl_launch_dependents();
-+
-+    const int active_blocks = static_cast<int>(gridDim.x);
-+    for (int i = tid; i < M * top_k; i += k_threads) {
-+        const int pm = i / top_k;
-+        const int pk = i - pm * top_k;
-+        const std::size_t off =
-+            (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
-+             static_cast<std::size_t>(blockIdx.x)) *
-+                static_cast<std::size_t>(top_k) +
-+            static_cast<std::size_t>(pk);
-+        stage_vals[off] = sm_vals[pm][pk];
-+        stage_ids[off] = sm_ids[pm][pk];
-+    }
-+    for (int pad_chunk = active_blocks + static_cast<int>(blockIdx.x); pad_chunk < q4_blocks;
-+         pad_chunk += active_blocks) {
-+        for (int i = tid; i < M * top_k; i += k_threads) {
-+            const int pm = i / top_k;
-+            const int pk = i - pm * top_k;
-+            const std::size_t off =
-+                (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
-+                 static_cast<std::size_t>(pad_chunk)) *
-+                    static_cast<std::size_t>(top_k) +
-+                static_cast<std::size_t>(pk);
-+            stage_vals[off] = -INFINITY;
-+            stage_ids[off] = 0x7FFFFFFF;
-+        }
-+    }
-+}
-+
- template <int MB, seppia::kernels::l2::Evict Evict>
- #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ < 13
- __global__ void __launch_bounds__(256, MB >= 4 ? 1 : 2)
-@@ -991,6 +1175,51 @@ int pick_q4_wave_blocks(int prefix_vocab, int q4_blocks, int warps) noexcept {
-     return (max_useful / sms) * sms;
- }
- 
-+template <int M>
-+void launch_q4_topk_smem_m(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int top_k,
-+                           const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
-+                           int32_t* stage_ids, int q4_blocks, int total_chunks, bool use_l2,
-+                           Stream stream) {
-+    const int active_blocks = pick_q4_wave_blocks(prefix_vocab, q4_blocks, 1);
-+    if (use_l2) {
-+        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::first>,
-+                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
-+                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
-+                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
-+    } else {
-+        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::none>,
-+                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
-+                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
-+                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
-+    }
-+}
-+
-+template <int MM>
-+void prewarm_q4_smem_m() noexcept {
-+    (void)cudaFuncSetAttribute(
-+        reinterpret_cast<const void*>(
-+            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::first>),
-+        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-+    (void)cudaFuncSetAttribute(
-+        reinterpret_cast<const void*>(
-+            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::none>),
-+        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-+}
-+
-+void prewarm_q4_smem_attributes() {
-+    static std::once_flag once;
-+    std::call_once(once, [] {
-+        prewarm_q4_smem_m<2>();
-+        prewarm_q4_smem_m<3>();
-+        prewarm_q4_smem_m<4>();
-+        prewarm_q4_smem_m<5>();
-+        prewarm_q4_smem_m<6>();
-+        prewarm_q4_smem_m<7>();
-+        prewarm_q4_smem_m<8>();
-+        (void)cudaGetLastError();
-+    });
-+}
-+
- template <int MB>
- void launch_q4_topk_ksplit(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int m, int top_k,
-                            const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
-@@ -1111,7 +1340,23 @@ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles,
-         const dim3 qgrid(static_cast<unsigned>((chunk * nblocks + 3) / 4));
-         CUDA_CHECK(pdl_launch(quantize_x_q8_1_dflash2_kernel<true>, qgrid, dim3(128), 0, stream,
-                               pdl, x_p, chunk, k, nblocks, qs_p, d_p, 0u));
--        if (chunk <= 8) {
-+        static const bool use_q4_smem = env::flag("SEPPIA_DFLASH2_Q4_SMEM").value_or(true);
-+        if (use_q4_smem && chunk >= 2 && chunk <= 8 && nblocks <= 64 && (nblocks & 1) == 0) {
-+            cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-+            if (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess &&
-+                cap_status == cudaStreamCaptureStatusNone) {
-+                prewarm_q4_smem_attributes();
-+            }
-+            switch (chunk) {
-+                case 2: launch_q4_topk_smem_m<2>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 3: launch_q4_topk_smem_m<3>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 4: launch_q4_topk_smem_m<4>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 5: launch_q4_topk_smem_m<5>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 6: launch_q4_topk_smem_m<6>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 7: launch_q4_topk_smem_m<7>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+                case 8: launch_q4_topk_smem_m<8>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
-+            }
-+        } else if (chunk <= 8) {
-             launch_q4_topk_ksplit<1>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
-                                      q4_blocks, total_chunks, use_l2, stream);
-         } else if (chunk <= 16) {
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
 index a28379ce..04973fe1 100644
 --- a/src/models/common/dflash2/load.cpp
@@ -2197,7 +1911,7 @@ index fa6e6a45..cea9a246 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..3ba2f427 100644
+index 4f9331c9..e29107b4 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -1310,6 +1310,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
@@ -2342,7 +2056,7 @@ index 4f9331c9..3ba2f427 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3365,35 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3365,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
@@ -2351,19 +2065,24 @@ index 4f9331c9..3ba2f427 100644
 +    return replay;
 +}
 +
-+model::GraphCaptureResult Qwen4Runtime::run_split_ple_graph(const StepGraphKey& key,
-+                                                            bool allow_graph,
-+                                                            std::span<const int32_t> tok_span,
-+                                                            perf::GraphStats& metric,
-+                                                            const BatchRequest* batch_req) {
++model::GraphCaptureResult Qwen4Runtime::run_split_ple_graph(
++    const StepGraphKey& key, bool allow_graph, std::span<const int32_t> tok_span,
++    perf::GraphStats& metric, const BatchRequest* batch_req,
++    const SplitPlePhaseEvents* phase_ev) {
 +    StepGraphKey pre_key = key;
 +    StepGraphKey post_key = key;
 +    pre_key.stage = StepStage::pre_ple;
 +    post_key.stage = StepStage::post_ple;
 +    const model::GraphCaptureResult pre = run_step_graph(pre_key, allow_graph, batch_req);
++    if (phase_ev != nullptr && phase_ev->pre_end != nullptr) {
++        CUDA_CHECK(cudaEventRecord(phase_ev->pre_end, stream_.get()));
++    }
 +    state_->ple_prefetch.drain();
 +    stage_ple_from_slot(0, 0, tok_span);
 +    state_->ple_ready_event[0].wait(stream_.get());
++    if (phase_ev != nullptr && phase_ev->ple_ready != nullptr) {
++        CUDA_CHECK(cudaEventRecord(phase_ev->ple_ready, stream_.get()));
++    }
 +    state_->ple_active_slot = 0;
 +    const model::GraphCaptureResult post = run_step_graph(post_key, allow_graph, batch_req);
 +    model::GraphCaptureResult replay = post;
@@ -2380,7 +2099,7 @@ index 4f9331c9..3ba2f427 100644
  }
  
 diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
-index dc33993a..c62ba59f 100644
+index dc33993a..5b6601a0 100644
 --- a/src/models/qwen4/internal.h
 +++ b/src/models/qwen4/internal.h
 @@ -99,6 +99,12 @@ enum class StepKind : uint8_t {
@@ -2412,7 +2131,19 @@ index dc33993a..c62ba59f 100644
      uint16_t* dev_batch_taps = nullptr;
      int batch_logits_rows = 0;
  
-@@ -727,6 +735,9 @@ class Qwen4Runtime final : public ModelRuntime {
+@@ -667,6 +675,11 @@ inline void record_host_slot_page(State& st, int slot_id, int logical_page, int
+ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfig& model,
+                                       Stream stream);
+ 
++struct SplitPlePhaseEvents {
++    cudaEvent_t pre_end = nullptr;
++    cudaEvent_t ple_ready = nullptr;
++};
++
+ class Qwen4Runtime final : public ModelRuntime {
+   public:
+     Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan);
+@@ -727,6 +740,9 @@ class Qwen4Runtime final : public ModelRuntime {
      void set_slot_modifiers(int32_t slot_id, const Sampling& sampling,
                              std::span<const int32_t> history_tokens) override;
      void copy_slot(SlotRef dst, SlotRef src) override;
@@ -2422,14 +2153,15 @@ index dc33993a..c62ba59f 100644
      void copy_kv_pages(std::span<const int32_t> dst_pages,
                         std::span<const int32_t> src_pages) override;
      SlotSampleResult sample_slot_logits(int32_t slot_id, const SlotSampling& sampling,
-@@ -923,6 +934,10 @@ class Qwen4Runtime final : public ModelRuntime {
+@@ -923,6 +939,11 @@ class Qwen4Runtime final : public ModelRuntime {
                        const BatchRequest* batch_req = nullptr) const;
      model::GraphCaptureResult run_step_graph(const StepGraphKey& key, bool allow_graph,
                                               const BatchRequest* batch_req = nullptr);
 +    model::GraphCaptureResult run_split_ple_graph(const StepGraphKey& key, bool allow_graph,
 +                                                  std::span<const int32_t> tok_span,
 +                                                  perf::GraphStats& metric,
-+                                                  const BatchRequest* batch_req = nullptr);
++                                                  const BatchRequest* batch_req = nullptr,
++                                                  const SplitPlePhaseEvents* phase_ev = nullptr);
      void flush_pending_gdn_if_needed(Stream stream = nullptr);
      void commit_solo_non_gdn_deferred(int keep_tokens, int round_pos, bool compact_tree,
                                        bool need_dflash_taps, Stream s);
@@ -2484,18 +2216,196 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..2ab36eb7 100644
+index e18cfce6..28808f24 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,8 @@
  
  #include "core/check.h"
  #include "core/cuda_check.h"
++#include "core/log.h"
 +#include "core/os.h"
  #include "core/perf.h"
  #include "kernels/attn/gqa_qsa.h"
  #include "kernels/common/tree_spec.h"
-@@ -185,16 +186,27 @@ const float* Qwen4Runtime::run_step(int m) {
+@@ -15,6 +17,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <cstdio>
+ #include <cstring>
+ #include <utility>
+ #include <vector>
+@@ -151,6 +154,168 @@ void commit_solo_seal_wide_slots(State& st, const ModelConfig& model, int keep_t
+     kernels::attn::gqa_seal_commit_slots(seal_commit, stream);
+ }
+ 
++struct PhaseProfiler {
++    bool enabled = false;
++    bool verbose = false;
++    cudaEvent_t ev_start = nullptr;
++    cudaEvent_t ev_pre_end = nullptr;
++    cudaEvent_t ev_ple_ready = nullptr;
++    cudaEvent_t ev_post_end = nullptr;
++    cudaEvent_t ev_sample_end = nullptr;
++    cudaEvent_t ev_commit_end = nullptr;
++    cudaEvent_t ev_draft_end = nullptr;
++
++    int spec_rounds = 0;
++    int m1_rounds = 0;
++    int total_m = 0;
++    int total_acc = 0;
++    double sum_pre_ple = 0.0;
++    double sum_ple_wait = 0.0;
++    double sum_post_ple = 0.0;
++    double sum_sample = 0.0;
++    double sum_commit = 0.0;
++    double sum_draft = 0.0;
++    double sum_wall = 0.0;
++    double sum_m1_total = 0.0;
++
++    bool round_active = false;
++    bool round_split_ple = false;
++    int round_m = 0;
++    std::chrono::steady_clock::time_point round_wall_t0{};
++
++    PhaseProfiler() {
++        static const bool en = env::flag("SEPPIA_PROFILE_PHASES").value_or(false);
++        static const bool vb = env::flag("SEPPIA_PROFILE_PHASES_VERBOSE").value_or(false);
++        enabled = en;
++        verbose = vb;
++        if (!enabled) return;
++        CUDA_CHECK(cudaEventCreate(&ev_start));
++        CUDA_CHECK(cudaEventCreate(&ev_pre_end));
++        CUDA_CHECK(cudaEventCreate(&ev_ple_ready));
++        CUDA_CHECK(cudaEventCreate(&ev_post_end));
++        CUDA_CHECK(cudaEventCreate(&ev_sample_end));
++        CUDA_CHECK(cudaEventCreate(&ev_commit_end));
++        CUDA_CHECK(cudaEventCreate(&ev_draft_end));
++    }
++
++    ~PhaseProfiler() {
++        if (!enabled) return;
++        log_summary();
++        if (ev_start) cudaEventDestroy(ev_start);
++        if (ev_pre_end) cudaEventDestroy(ev_pre_end);
++        if (ev_ple_ready) cudaEventDestroy(ev_ple_ready);
++        if (ev_post_end) cudaEventDestroy(ev_post_end);
++        if (ev_sample_end) cudaEventDestroy(ev_sample_end);
++        if (ev_commit_end) cudaEventDestroy(ev_commit_end);
++        if (ev_draft_end) cudaEventDestroy(ev_draft_end);
++    }
++
++    void begin_round(cudaStream_t s, int m, bool split_ple) {
++        if (!enabled) return;
++        round_active = true;
++        round_split_ple = split_ple;
++        round_m = m;
++        round_wall_t0 = std::chrono::steady_clock::now();
++        CUDA_CHECK(cudaEventRecord(ev_start, s));
++        if (!split_ple) {
++            CUDA_CHECK(cudaEventRecord(ev_pre_end, s));
++            CUDA_CHECK(cudaEventRecord(ev_ple_ready, s));
++        }
++    }
++
++    SplitPlePhaseEvents split_events() const noexcept {
++        return {ev_pre_end, ev_ple_ready};
++    }
++
++    void mark_post_end(cudaStream_t s) {
++        if (!enabled || !round_active) return;
++        CUDA_CHECK(cudaEventRecord(ev_post_end, s));
++        CUDA_CHECK(cudaEventRecord(ev_sample_end, s));
++        CUDA_CHECK(cudaEventRecord(ev_commit_end, s));
++    }
++
++    void mark_sample_end(cudaStream_t s) {
++        if (!enabled || !round_active) return;
++        CUDA_CHECK(cudaEventRecord(ev_sample_end, s));
++        CUDA_CHECK(cudaEventRecord(ev_commit_end, s));
++    }
++
++    void mark_commit_end(cudaStream_t s) {
++        if (!enabled || !round_active) return;
++        CUDA_CHECK(cudaEventRecord(ev_commit_end, s));
++    }
++
++    void end_round(cudaStream_t s, int acc, bool is_m1 = false) {
++        if (!enabled || !round_active) return;
++        CUDA_CHECK(cudaEventRecord(ev_draft_end, s));
++        CUDA_CHECK(cudaEventSynchronize(ev_draft_end));
++        const double wall_ms = std::chrono::duration<double, std::milli>(
++                                   std::chrono::steady_clock::now() - round_wall_t0)
++                                   .count();
++        auto elapsed = [](cudaEvent_t a, cudaEvent_t b) noexcept -> double {
++            float ms = 0.0f;
++            if (cudaEventElapsedTime(&ms, a, b) != cudaSuccess) return 0.0;
++            return static_cast<double>(ms);
++        };
++        const double pre_ms = round_split_ple ? elapsed(ev_start, ev_pre_end) : 0.0;
++        const double ple_ms = round_split_ple ? elapsed(ev_pre_end, ev_ple_ready) : 0.0;
++        const double post_ms = elapsed(ev_ple_ready, ev_post_end);
++        const double samp_ms = elapsed(ev_post_end, ev_sample_end);
++        const double comm_ms = elapsed(ev_sample_end, ev_commit_end);
++        const double drft_ms = elapsed(ev_commit_end, ev_draft_end);
++        const double gpu_sum = pre_ms + ple_ms + post_ms + samp_ms + comm_ms + drft_ms;
++        round_active = false;
++        if (is_m1) {
++            ++m1_rounds;
++            sum_m1_total += gpu_sum;
++            return;
++        }
++        ++spec_rounds;
++        total_m += round_m;
++        total_acc += acc;
++        sum_pre_ple += pre_ms;
++        sum_ple_wait += ple_ms;
++        sum_post_ple += post_ms;
++        sum_sample += samp_ms;
++        sum_commit += comm_ms;
++        sum_draft += drft_ms;
++        sum_wall += wall_ms;
++        if (verbose || spec_rounds <= 6) {
++            char buf[320];
++            std::snprintf(
++                buf, sizeof(buf),
++                "qwen4 phase_prof[r=%d m=%d acc=%d split=%d]: pre=%.2f ple_wait=%.2f post=%.2f "
++                "sample=%.2f commit=%.2f draft=%.2f gpu=%.2fms wall=%.2fms",
++                spec_rounds, round_m, acc, round_split_ple ? 1 : 0, pre_ms, ple_ms, post_ms,
++                samp_ms, comm_ms, drft_ms, gpu_sum, wall_ms);
++            log::info(buf);
++        }
++    }
++
++    void log_summary() const {
++        if (!enabled || (spec_rounds == 0 && m1_rounds == 0)) return;
++        const double n = static_cast<double>(std::max(1, spec_rounds));
++        const double avg_pre = sum_pre_ple / n;
++        const double avg_ple = sum_ple_wait / n;
++        const double avg_post = sum_post_ple / n;
++        const double avg_samp = sum_sample / n;
++        const double avg_comm = sum_commit / n;
++        const double avg_drft = sum_draft / n;
++        const double avg_gpu = avg_pre + avg_ple + avg_post + avg_samp + avg_comm + avg_drft;
++        char buf[360];
++        std::snprintf(
++            buf, sizeof(buf),
++            "qwen4 phase_prof SUMMARY: spec_rnds=%d m1_rnds=%d avg_m=%.2f avg_acc=%.2f | "
++            "pre_ple=%.2fms ple_wait=%.2fms post_ple=%.2fms sample=%.2fms commit=%.2fms "
++            "draft=%.2fms gpu_sum=%.2fms wall=%.2fms (m1_avg=%.2fms)",
++            spec_rounds, m1_rounds, static_cast<double>(total_m) / n,
++            static_cast<double>(total_acc) / n, avg_pre, avg_ple, avg_post, avg_samp, avg_comm,
++            avg_drft, avg_gpu, sum_wall / n,
++            m1_rounds > 0 ? (sum_m1_total / static_cast<double>(m1_rounds)) : 0.0);
++        log::info(buf);
++    }
++};
++
+ }  // namespace
+ 
+ void Qwen4Runtime::set_inputs(std::span<const int32_t> tokens, int position) {
+@@ -185,16 +350,27 @@ const float* Qwen4Runtime::run_step(int m) {
                                              static_cast<std::size_t>(m));
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
@@ -2525,7 +2435,7 @@ index e18cfce6..2ab36eb7 100644
      if (state_->has_ple && !ple_uva) {
          state_->ple_consumed_event[0].record(stream_.get());
          state_->ple_dev_in_use[0] = true;
-@@ -221,9 +233,16 @@ void Qwen4Runtime::run_greedy_step1() {
+@@ -221,9 +397,16 @@ void Qwen4Runtime::run_greedy_step1() {
      const std::span<const int32_t> tok_span(state_->last_set_tokens.data(), 1);
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
@@ -2543,7 +2453,7 @@ index e18cfce6..2ab36eb7 100644
      }
      set_l2_window_suspended(false);
      const bool fast_greedy = kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1) ||
-@@ -233,7 +252,11 @@ void Qwen4Runtime::run_greedy_step1() {
+@@ -233,7 +416,11 @@ void Qwen4Runtime::run_greedy_step1() {
          StepKind::linear_decode,
          current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + 1)),
          1};
@@ -2556,7 +2466,15 @@ index e18cfce6..2ab36eb7 100644
      if (!fast_greedy) {
          nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
                                    state_->decode_scratch.capacity_bytes(), stream_.get());
-@@ -890,9 +913,17 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -442,6 +629,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+ 
+     std::array<int32_t, k_max_step_rows + 1> batch_tokens{};
+     std::array<int32_t, k_max_step_rows + 1> committed{};
++    PhaseProfiler phase_prof{};
+ 
+     auto stage_deferred_in = [&](int round_pos, int next_bank, int active_rows) -> StepInDev& {
+         wait_step_in_consumed();
+@@ -890,9 +1078,17 @@ SpecStats Qwen4Runtime::run_spec_decode(
                      set_inputs(tok_arr, round_pos);
                      ensure_kv_capacity(round_pos + 1);
                      stage_embed_if_host(tok_arr);
@@ -2575,20 +2493,37 @@ index e18cfce6..2ab36eb7 100644
                      }
                      const StepGraphKey key{
                          1,
-@@ -901,7 +932,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -901,7 +1097,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
                          1,
                      };
 -                    (void)run_step_graph(key, !state_->has_ple || ple_uva);
++                    phase_prof.begin_round(stream_.get(), 1, single_split_ple);
++                    const auto m1_ev = phase_prof.split_events();
 +                    if (single_split_ple) {
-+                        (void)run_split_ple_graph(key, true, tok_arr, perf::state().decode_graph);
++                        (void)run_split_ple_graph(key, true, tok_arr, perf::state().decode_graph,
++                                                  nullptr, phase_prof.enabled ? &m1_ev : nullptr);
 +                    } else {
 +                        (void)run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
 +                    }
++                    phase_prof.mark_post_end(stream_.get());
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
                          state_->step_in_in_flight = false;
-@@ -997,9 +1032,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -953,9 +1157,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                 anchor = single_tok;
+                 sync_tree_mode(supports_tree_verify &&
+                                !(constraint != nullptr && constraint->is_active()));
++                phase_prof.mark_sample_end(stream_.get());
++                phase_prof.mark_commit_end(stream_.get());
+                 prop = drafter.advance(verified, nullptr, taps_dev, round_pos + 1,
+                                        sampler.params.temperature, next_draft_seed(),
+                                        stream_.get());
++                phase_prof.end_round(stream_.get(), 0, true);
+                 queue_tree_meta(prop);
+                 high_accept_streak = 0;
+                 has_prev_sync_time = false;
+@@ -997,9 +1204,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
              const std::span<const int32_t> tok_span(batch_tokens.data(),
                                                      static_cast<std::size_t>(exec_rows));
              stage_embed_if_host(tok_span);
@@ -2609,7 +2544,7 @@ index e18cfce6..2ab36eb7 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1032,14 +1077,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1249,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -2623,13 +2558,49 @@ index e18cfce6..2ab36eb7 100644
 -                !state_->has_ple || ple_uva);
 +            const StepGraphKey key{bucket_rows, head_kind, StepKind::solo_verify_only, step_flags,
 +                                   1};
++            phase_prof.begin_round(stream_.get(), exec_rows, split_ple);
++            const auto spec_ev = phase_prof.split_events();
 +            const model::GraphCaptureResult replay =
 +                split_ple
-+                    ? run_split_ple_graph(key, true, tok_span, perf::state().spec_graph)
++                    ? run_split_ple_graph(key, true, tok_span, perf::state().spec_graph, nullptr,
++                                          phase_prof.enabled ? &spec_ev : nullptr)
 +                    : run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
++            phase_prof.mark_post_end(stream_.get());
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
+@@ -1123,6 +1345,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                 CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
+                                            sizeof(kernels::head::AcceptResult),
+                                            cudaMemcpyDeviceToHost, stream_.get()));
++                phase_prof.mark_sample_end(stream_.get());
+                 cuda::sync_download(stream_.get());
+                 state_->step_in_in_flight = false;
+                 accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_draft);
+@@ -1225,6 +1448,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                 commit_solo_seal_wide_slots(*state_, model_, keep_acc + 1, stream_.get());
+             }
+         }
++        phase_prof.mark_commit_end(stream_.get());
+ 
+         shift_slot_ple_prev(
+             0, std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(keep_acc + 1)));
+@@ -1248,6 +1472,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             drafter.finish_round(
+                 std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
+                 nullptr, taps_dev, round_pos + 1, stream_.get());
++            phase_prof.end_round(stream_.get(), keep_round_acc, false);
+             bool hit_cancel = pre_cancel || (on_tokens && !emit_span.empty() && !on_tokens(emit_span));
+             stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len, hit_ctx);
+             break;
+@@ -1275,6 +1500,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             std::span<const int32_t>(committed.data(), static_cast<std::size_t>(round_len)),
+             nullptr, taps_dev, round_pos + 1, sampler.params.temperature, next_draft_seed(),
+             stream_.get());
++        phase_prof.end_round(stream_.get(), keep_round_acc, false);
+         queue_tree_meta(prop);
+ 
+         if ((on_tokens && !emit_span.empty() && !on_tokens(emit_span)) ||
 diff --git a/src/models/qwen4/state.cpp b/src/models/qwen4/state.cpp
 index 0d121dcb..39001fe3 100644
 --- a/src/models/qwen4/state.cpp
