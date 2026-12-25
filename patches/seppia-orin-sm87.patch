@@ -2773,7 +2773,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..d5fda6f8 100644
+index 3fc4afcc..01f33c4d 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -74,6 +74,8 @@ struct DeviceParams {
@@ -2836,15 +2836,17 @@ index 3fc4afcc..d5fda6f8 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-@@ -311,6 +334,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -311,6 +334,9 @@ class DFlash2 final : public draft::Drafter {
      int max_verify_nodes_ = 0;
      int valid_vocab_ = 0;
      int vocab_override_ = 0;
 +    int segment_mode_ = 0;
++    uint32_t tier_upgrades_ = 0;
++    uint32_t tier_downgrades_ = 0;
      int length_ = 0;
      int checkpoint_length_ = 0;
      bool has_checkpoint_ = false;
-@@ -378,8 +402,22 @@ class DFlash2 final : public draft::Drafter {
+@@ -378,8 +404,22 @@ class DFlash2 final : public draft::Drafter {
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
  
@@ -2868,7 +2870,7 @@ index 3fc4afcc..d5fda6f8 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..81bc927e 100644
+index a15d940f..65d1d715 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -2882,7 +2884,15 @@ index a15d940f..81bc927e 100644
  #include "core/perf.h"
  #include "models/common/spec/suffix_hybrid.h"
  #include "models/common/spec/suffix.h"
-@@ -238,7 +240,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
+@@ -16,6 +18,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ #include <vector>
+ 
+@@ -238,7 +241,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
      draft::Proposal p{};
      p.mode = draft::Mode::greedy_only;
      p.tokens_dev = params_dev_->draft_tokens;
@@ -2893,7 +2903,7 @@ index a15d940f..81bc927e 100644
      p.count_dev = &params_dev_->draft_count;
      p.max_tokens = max_tokens_;
      p.host_count = -1;
-@@ -283,26 +287,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -283,26 +288,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
              if (obs_count_ < 32) ++obs_count_;
          }
          for (int t = 0; t < pruned_tiers; ++t) {
@@ -2927,7 +2937,38 @@ index a15d940f..81bc927e 100644
              if (!is_special) {
                  const uint32_t slot_bit = uint32_t{1} << slot_bit_pos;
                  if (covered) miss_mask_[static_cast<std::size_t>(t)] &= ~slot_bit;
-@@ -511,10 +502,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
+@@ -312,14 +304,29 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+     }
+ 
+     int chosen = 0;
++    int last_misses = 0;
+     if (obs_count_ >= 16) {
+         for (int t = 0; t < pruned_tiers; ++t) {
+             const int misses = std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
++            last_misses = misses;
+             if (misses * 16 > obs_count_) chosen = t + 1;
+             else break;
+         }
+     }
+-    active_tier_ = chosen;
++    if (chosen != active_tier_) {
++        const int prev_tier = active_tier_;
++        if (chosen > prev_tier) ++tier_upgrades_;
++        else ++tier_downgrades_;
++        active_tier_ = chosen;
++        static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
++        if (draft_trace) {
++            std::fprintf(stderr,
++                         "[dflash2_shortlist] seg=%d tier=%d->%d vocab=%d obs=%d misses=%d up=%u down=%u\n",
++                         segment_mode_, prev_tier, chosen,
++                         tiers_[static_cast<std::size_t>(chosen)].vocab, obs_count_, last_misses,
++                         tier_upgrades_, tier_downgrades_);
++        }
++    }
+ }
+ 
+ void DFlash2::sync_active_shortlist(Stream stream) {
+@@ -511,10 +518,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
      sync_active_shortlist(stream);
      const SuffixHint hint = suffix_hint_;
      suffix_hint_ = {};
@@ -2941,7 +2982,7 @@ index a15d940f..81bc927e 100644
      if (use_tree) {
          const int max_nodes_tier = (target_nodes <= 16) ? 0 : 1;
          if (use_cuda_graphs_ && graph_ready_) {
-@@ -551,7 +544,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
+@@ -551,7 +560,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
@@ -2950,15 +2991,17 @@ index a15d940f..81bc927e 100644
      for (int t = 0; t < pruned_tiers; ++t) {
          const uint8_t bit = static_cast<uint8_t>(1u << t);
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
-@@ -573,6 +566,7 @@ void DFlash2::reset(Stream stream) {
+@@ -573,6 +582,9 @@ void DFlash2::reset(Stream stream) {
      preprojected_rows_ = 0;
      preprojected_row_index_count_ = 0;
      has_checkpoint_ = false;
 +    reset_ema_state();
++    tier_upgrades_ = 0;
++    tier_downgrades_ = 0;
      obs_count_ = 0;
      win_pos_ = 0;
      miss_mask_.fill(0u);
-@@ -583,7 +577,7 @@ void DFlash2::reset(Stream stream) {
+@@ -583,7 +595,7 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -2967,7 +3010,7 @@ index a15d940f..81bc927e 100644
              for (int s = 0; s < hot_slots; ++s) {
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
-@@ -597,6 +591,7 @@ void DFlash2::reset(Stream stream) {
+@@ -597,6 +609,7 @@ void DFlash2::reset(Stream stream) {
  void DFlash2::note_prompt(std::span<const int32_t> tokens, const uint16_t* taps_bf16_dev,
                            int start_token_pos, Stream stream) {
      last_stream_ = stream;
@@ -2975,7 +3018,7 @@ index a15d940f..81bc927e 100644
      if (tokens.empty()) return;
      observe_tokens(tokens);
      if (taps_bf16_dev == nullptr) return;
-@@ -625,6 +620,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -625,6 +638,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
      observe_tokens(verified_tokens);
  
      const int commit_rows = static_cast<int>(verified_tokens.size());
@@ -2985,7 +3028,7 @@ index a15d940f..81bc927e 100644
      const int commit_start = first_verified_pos - 1;
      const int next_pos = commit_start + commit_rows;
      last_stream_ = stream;
-@@ -690,7 +688,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -690,7 +706,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -2995,7 +3038,7 @@ index a15d940f..81bc927e 100644
          } else {
              const int32_t safe_anchor = draft::sanitize_token_id(verified_tokens.back(), cfg_.mask_token_id);
              SEPPIA_CHECK(safe_anchor >= 0 && safe_anchor < cfg_.vocab_size,
-@@ -710,7 +709,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -710,7 +727,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3005,7 +3048,7 @@ index a15d940f..81bc927e 100644
          }
          sync_active_shortlist(stream);
          commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
-@@ -878,13 +878,13 @@ void DFlash2::save_checkpoint(Stream stream) {
+@@ -878,13 +896,13 @@ void DFlash2::save_checkpoint(Stream stream) {
      ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
  
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3021,7 +3064,7 @@ index a15d940f..81bc927e 100644
      ckpt_ctx_meta_.push_back(checkpoint_length_);
      ckpt_ctx_meta_.push_back(pruned_tiers);
      ckpt_ctx_meta_.push_back(ckpt_shortlist_.active_tier);
-@@ -910,6 +910,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -910,6 +928,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
@@ -3029,7 +3072,7 @@ index a15d940f..81bc927e 100644
      active_tier_ = ckpt_shortlist_.active_tier;
      obs_count_ = ckpt_shortlist_.obs_count;
      win_pos_ = ckpt_shortlist_.win_pos;
-@@ -932,14 +933,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
+@@ -932,14 +951,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
  bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                      ShortlistState& out_state) const noexcept {
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3046,7 +3089,7 @@ index a15d940f..81bc927e 100644
      const int ckpt_len = ctx_tokens[2];
      const int pruned = ctx_tokens[3];
      const int tier = ctx_tokens[4];
-@@ -965,6 +966,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
+@@ -965,6 +984,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
              if (id < -1 || id >= id_limit) return false;
              parsed.hot_ring[tu][static_cast<std::size_t>(s)] = id;
          }
@@ -4223,10 +4266,10 @@ index e146f702..95671160 100644
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
 diff --git a/src/models/common/qwen4_seg.h b/src/models/common/qwen4_seg.h
 new file mode 100644
-index 00000000..36df3ace
+index 00000000..5ca908d1
 --- /dev/null
 +++ b/src/models/common/qwen4_seg.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,109 @@
 +#pragma once
 +
 +#include "models/common/dflash2_config.h"
@@ -4238,6 +4281,7 @@ index 00000000..36df3ace
 +
 +inline constexpr int k_layout_version = 2;
 +inline constexpr int k_vocab = 248320;
++inline constexpr int k_seg_tier0 = 32768;
 +inline constexpr int k_en_end = 65536;
 +inline constexpr int k_cjk_start = 95712;
 +inline constexpr int k_cjk_core_end = 121344;
@@ -4258,9 +4302,9 @@ index 00000000..36df3ace
 +    if (!mode) return plan_shortlist_tiers(vocab, top_k);
 +    constexpr int base_rows = k_base + k_shortlist_hot_slots;
 +    if (mode == 3) {
-+        return {{{k_shortlist_tier0, base_rows + k_cjk_end - k_cjk_start, vocab, 0}}, 3};
++        return {{{k_seg_tier0, base_rows + k_cjk_end - k_cjk_start, vocab, 0}}, 3};
 +    }
-+    return {{{mode == 1 ? k_shortlist_tier0 : base_rows,
++    return {{{mode == 1 ? k_seg_tier0 : base_rows,
 +              base_rows + k_cjk_core_end - k_cjk_start,
 +              base_rows + k_cjk_end - k_cjk_start, vocab}},
 +            4};
@@ -6134,6 +6178,163 @@ index 8cb9d951..d3223f60 100644
                          SEPPIA_TEST_EQ(cf.has_l2_evict_first, expect_l2);
                          if (!expect_l2) {
                              SEPPIA_TEST_CHECK(l2_hints_off_reason(cf) != "disabled by profile");
+diff --git a/tests/cpu/models/dflash2.cpp b/tests/cpu/models/dflash2.cpp
+index fb02f5f9..255c01c4 100644
+--- a/tests/cpu/models/dflash2.cpp
++++ b/tests/cpu/models/dflash2.cpp
+@@ -4,6 +4,7 @@
+ #include "core/safetensors.h"
+ #include "gguf_writer.h"
+ #include "models/common/dflash2_config.h"
++#include "models/common/qwen4_seg.h"
+ #include "models/common/spec/auto_budget.h"
+ #include "models/common/spec/round.h"
+ #include "models/common/weight_layout.h"
+@@ -14,6 +15,7 @@
+ #include "seppia/draft.h"
+ #include "test_support.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <barrier>
+ #include <cstddef>
+@@ -987,6 +989,128 @@ void test_concurrent_dflash2_config_and_discovery() {
+     }
+ }
+ 
++
++void test_qwen4_segmented_shortlist_invariants() {
++    static_assert(k_shortlist_tier0 == 98304);
++    static_assert(shortlist::k_seg_tier0 == 32768);
++    static_assert(shortlist::k_vocab == 248320);
++
++    // Verify mode_for gating
++    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 1ULL, 0, false, false), 3);
++    SEPPIA_TEST_EQ(shortlist::mode_for(2, 248320, 1ULL, 0, false, false), 2);
++    SEPPIA_TEST_EQ(shortlist::mode_for(1, 248320, 1ULL, 0, false, false), 1);
++    SEPPIA_TEST_EQ(shortlist::mode_for(0, 248320, 1ULL, 0, false, false), 0);
++    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 0ULL, 0, false, false), 0);
++    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 1ULL, 65536, false, false), 0);
++    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 1ULL, 0, true, false), 0);
++    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 1ULL, 0, false, true), 0);
++
++    // Verify exact tier plans for all modes (mode 0 must keep k_shortlist_tier0 = 98304)
++    const ShortlistTierPlan p0 = shortlist::plan(0, shortlist::k_vocab, 32);
++    SEPPIA_TEST_EQ(p0.count, 4);
++    SEPPIA_TEST_EQ(p0.vocabs[0], 98304);
++    SEPPIA_TEST_EQ(p0.vocabs[1], 196608);
++    SEPPIA_TEST_EQ(p0.vocabs[2], 221184);
++    SEPPIA_TEST_EQ(p0.vocabs[3], 248320);
++
++    const ShortlistTierPlan p1 = shortlist::plan(1, shortlist::k_vocab, 32);
++    SEPPIA_TEST_EQ(p1.count, 4);
++    SEPPIA_TEST_EQ(p1.vocabs[0], 32768);
++    SEPPIA_TEST_EQ(p1.vocabs[1], 92192);
++    SEPPIA_TEST_EQ(p1.vocabs[2], 119200);
++    SEPPIA_TEST_EQ(p1.vocabs[3], 248320);
++
++    const ShortlistTierPlan p2 = shortlist::plan(2, shortlist::k_vocab, 32);
++    SEPPIA_TEST_EQ(p2.count, 4);
++    SEPPIA_TEST_EQ(p2.vocabs[0], 66560);
++    SEPPIA_TEST_EQ(p2.vocabs[1], 92192);
++    SEPPIA_TEST_EQ(p2.vocabs[2], 119200);
++    SEPPIA_TEST_EQ(p2.vocabs[3], 248320);
++
++    const ShortlistTierPlan p3 = shortlist::plan(3, shortlist::k_vocab, 32);
++    SEPPIA_TEST_EQ(p3.count, 3);
++    SEPPIA_TEST_EQ(p3.vocabs[0], 32768);
++    SEPPIA_TEST_EQ(p3.vocabs[1], 119200);
++    SEPPIA_TEST_EQ(p3.vocabs[2], 248320);
++
++    // Validate init_map, uniqueness, alignment, static prefix inheritance, observe & valid_hot_ring
++    for (int mode = 0; mode <= 3; ++mode) {
++        const ShortlistTierPlan plan = shortlist::plan(mode, shortlist::k_vocab, 32);
++        const int pruned_tiers = plan.count - 1;
++        SEPPIA_TEST_CHECK(pruned_tiers >= 1 && pruned_tiers <= 3);
++
++        std::size_t map_elems = 0;
++        for (int t = 0; t < pruned_tiers; ++t) {
++            map_elems += static_cast<std::size_t>(plan.vocabs[static_cast<std::size_t>(t)]);
++        }
++        std::vector<int32_t> host_init(map_elems, -1);
++        std::vector<uint8_t> hot_mask(static_cast<std::size_t>(shortlist::k_vocab), 0u);
++        std::span<const int32_t> prev_static;
++        std::size_t off = 0;
++
++        for (int t = 0; t < pruned_tiers; ++t) {
++            const int tv = plan.vocabs[static_cast<std::size_t>(t)];
++            const int hot_offset = tv - k_shortlist_hot_slots;
++            auto rows = std::span(host_init).subspan(off, static_cast<std::size_t>(tv));
++            SEPPIA_TEST_CHECK(shortlist::init_map(mode, t, rows, prev_static, hot_mask));
++
++            // Check uniqueness & bounds across all logical rows (static + hot)
++            std::vector<uint8_t> seen(static_cast<std::size_t>(shortlist::k_vocab), 0u);
++            for (int r = 0; r < tv; ++r) {
++                const int32_t phys = rows[static_cast<std::size_t>(r)];
++                SEPPIA_TEST_CHECK(phys >= 0 && phys < shortlist::k_vocab);
++                SEPPIA_TEST_CHECK(seen[static_cast<std::size_t>(phys)] == 0u);
++                seen[static_cast<std::size_t>(phys)] = 1u;
++                if (r < hot_offset) {
++                    if ((r & 15) == 0) {
++                        SEPPIA_TEST_EQ(phys & 15, 0);
++                    } else {
++                        SEPPIA_TEST_EQ(phys, rows[static_cast<std::size_t>(r - 1)] + 1);
++                    }
++                    if (static_cast<std::size_t>(r) < prev_static.size()) {
++                        SEPPIA_TEST_EQ(phys, prev_static[static_cast<std::size_t>(r)]);
++                    }
++                }
++            }
++
++            // Exercise observe() and valid_hot_ring() on boundary & out-of-tier tokens
++            std::array<int32_t, k_shortlist_hot_slots> ring{};
++            std::copy_n(rows.begin() + hot_offset, k_shortlist_hot_slots, ring.begin());
++            SEPPIA_TEST_CHECK(shortlist::valid_hot_ring(t, ring, hot_mask));
++
++            int cursor = 0;
++            uint32_t gen = 0;
++            // Static row 0 must be covered without advancing gen
++            SEPPIA_TEST_CHECK(shortlist::observe(rows[0], t, ring, hot_mask, cursor, gen));
++            SEPPIA_TEST_EQ(gen, 0u);
++
++            // Observe boundary tokens across EN/gap/CJK/tail regions
++            const std::array<int32_t, 11> probe_tokens = {
++                0, 32256, 65535, 65536, 95712, 97792, 121344, 148351, 148352, 247808, 248319};
++            for (int32_t tok : probe_tokens) {
++                const bool was_cov = shortlist::observe(tok, t, ring, hot_mask, cursor, gen);
++                // After observing, a second observe must always be covered
++                const uint32_t gen_before = gen;
++                SEPPIA_TEST_CHECK(shortlist::observe(tok, t, ring, hot_mask, cursor, gen));
++                SEPPIA_TEST_EQ(gen, gen_before);
++                (void)was_cov;
++            }
++            SEPPIA_TEST_CHECK(shortlist::valid_hot_ring(t, ring, hot_mask));
++
++            // Corrupt ring with duplicate and with static token: valid_hot_ring must reject
++            auto dup_ring = ring;
++            dup_ring[1] = dup_ring[0];
++            SEPPIA_TEST_CHECK(!shortlist::valid_hot_ring(t, dup_ring, hot_mask));
++            auto static_ring = ring;
++            static_ring[0] = rows[0];
++            SEPPIA_TEST_CHECK(!shortlist::valid_hot_ring(t, static_ring, hot_mask));
++
++            prev_static = rows.first(static_cast<std::size_t>(hot_offset));
++            off += static_cast<std::size_t>(tv);
++        }
++    }
++}
++
+ }
+ 
+ int main() {
+@@ -996,6 +1120,7 @@ int main() {
+         test_codebook_layout_and_vram_policy();
+         test_dflash2_discovery_and_suffix_policy();
+         test_shortlist_tier_plan_and_compact_q4_policy();
++        test_qwen4_segmented_shortlist_invariants();
+         test_shared_weights_vocab_and_anchor_validation();
+         test_weight_layout_modelopt_nvfp4();
+         test_gguf_dflash2_config_and_discovery();
 diff --git a/tests/cpu/models/kv_pool.cpp b/tests/cpu/models/kv_pool.cpp
 index dc1a042e..43603c68 100644
 --- a/tests/cpu/models/kv_pool.cpp
