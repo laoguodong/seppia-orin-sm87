@@ -2773,7 +2773,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..01f33c4d 100644
+index 3fc4afcc..50ea04ea 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -74,6 +74,8 @@ struct DeviceParams {
@@ -2836,17 +2836,20 @@ index 3fc4afcc..01f33c4d 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-@@ -311,6 +334,9 @@ class DFlash2 final : public draft::Drafter {
+@@ -311,6 +334,12 @@ class DFlash2 final : public draft::Drafter {
      int max_verify_nodes_ = 0;
      int valid_vocab_ = 0;
      int vocab_override_ = 0;
 +    int segment_mode_ = 0;
 +    uint32_t tier_upgrades_ = 0;
 +    uint32_t tier_downgrades_ = 0;
++    int clean_down_obs_ = 0;
++    std::array<std::array<int32_t, 3>, k_max_shortlist_tiers> recent_miss_tok_{};
++    std::array<int, k_max_shortlist_tiers> recent_miss_count_{};
      int length_ = 0;
      int checkpoint_length_ = 0;
      bool has_checkpoint_ = false;
-@@ -378,8 +404,22 @@ class DFlash2 final : public draft::Drafter {
+@@ -378,8 +407,22 @@ class DFlash2 final : public draft::Drafter {
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
  
@@ -2870,7 +2873,7 @@ index 3fc4afcc..01f33c4d 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..65d1d715 100644
+index a15d940f..fa85e8b2 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -2903,8 +2906,19 @@ index a15d940f..65d1d715 100644
      p.count_dev = &params_dev_->draft_count;
      p.max_tokens = max_tokens_;
      p.host_count = -1;
-@@ -283,26 +288,13 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -271,6 +276,7 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+                                 : ((valid_vocab_ > 512) ? (valid_vocab_ - 512) : valid_vocab_);
+     const int ring_mask =
+         (exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots) - 1;
++    int new_non_special = 0;
+     for (int32_t raw_id : tokens) {
+         const int32_t id = draft::sanitize_token_id(raw_id, cfg_.mask_token_id);
+         if (id < 0 || id >= valid_vocab_) continue;
+@@ -281,45 +287,84 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+         if (!is_special) {
+             win_pos_ = (win_pos_ + 1) & 31;
              if (obs_count_ < 32) ++obs_count_;
++            ++new_non_special;
          }
          for (int t = 0; t < pruned_tiers; ++t) {
 -            const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -2936,21 +2950,43 @@ index a15d940f..65d1d715 100644
 +                    hot_mask_, hot_cursor_[tu], hot_gen_[tu]);
              if (!is_special) {
                  const uint32_t slot_bit = uint32_t{1} << slot_bit_pos;
-                 if (covered) miss_mask_[static_cast<std::size_t>(t)] &= ~slot_bit;
-@@ -312,14 +304,29 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
-     }
- 
-     int chosen = 0;
-+    int last_misses = 0;
-     if (obs_count_ >= 16) {
-         for (int t = 0; t < pruned_tiers; ++t) {
-             const int misses = std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
-+            last_misses = misses;
-             if (misses * 16 > obs_count_) chosen = t + 1;
-             else break;
+-                if (covered) miss_mask_[static_cast<std::size_t>(t)] &= ~slot_bit;
+-                else miss_mask_[static_cast<std::size_t>(t)] |= slot_bit;
++                if (covered) {
++                    miss_mask_[tu] &= ~slot_bit;
++                } else {
++                    miss_mask_[tu] |= slot_bit;
++                    auto& rec = recent_miss_tok_[tu];
++                    int& cnt = recent_miss_count_[tu];
++                    if (cnt < 3) {
++                        rec[static_cast<std::size_t>(cnt++)] = id;
++                    } else {
++                        rec[0] = rec[1];
++                        rec[1] = rec[2];
++                        rec[2] = id;
++                    }
++                }
+             }
          }
      }
--    active_tier_ = chosen;
+ 
+-    int chosen = 0;
+-    if (obs_count_ >= 16) {
+-        for (int t = 0; t < pruned_tiers; ++t) {
+-            const int misses = std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
+-            if (misses * 16 > obs_count_) chosen = t + 1;
+-            else break;
++    std::array<int, k_max_shortlist_tiers> tier_misses{};
++    for (int t = 0; t < pruned_tiers; ++t) {
++        tier_misses[static_cast<std::size_t>(t)] =
++            std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
++    }
++    static const bool seg_hyst_on = env::flag("SEPPIA_DFLASH2_SEG_HYST").value_or(true);
++    const bool use_hyst = (segment_mode_ != 0) && seg_hyst_on;
++    const int chosen = shortlist::select_tier_hysteresis(
++        active_tier_, pruned_tiers, obs_count_,
++        std::span<const int>(tier_misses.data(), static_cast<std::size_t>(pruned_tiers)),
++        new_non_special, clean_down_obs_, use_hyst);
 +    if (chosen != active_tier_) {
 +        const int prev_tier = active_tier_;
 +        if (chosen > prev_tier) ++tier_upgrades_;
@@ -2958,17 +2994,41 @@ index a15d940f..65d1d715 100644
 +        active_tier_ = chosen;
 +        static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
 +        if (draft_trace) {
++            char m_buf[64];
++            int m_pos = 0;
++            m_pos += std::snprintf(m_buf + m_pos, sizeof(m_buf) - static_cast<std::size_t>(m_pos), "[");
++            for (int t = 0; t < pruned_tiers; ++t) {
++                m_pos += std::snprintf(m_buf + m_pos, sizeof(m_buf) - static_cast<std::size_t>(m_pos),
++                                       "%s%d", t > 0 ? "," : "",
++                                       tier_misses[static_cast<std::size_t>(t)]);
++            }
++            std::snprintf(m_buf + m_pos, sizeof(m_buf) - static_cast<std::size_t>(m_pos), "]");
++
++            char tok_buf[128] = "";
++            if (chosen > prev_tier && prev_tier < pruned_tiers) {
++                const auto ptu = static_cast<std::size_t>(prev_tier);
++                const int cnt = recent_miss_count_[ptu];
++                int t_pos = std::snprintf(tok_buf, sizeof(tok_buf), " miss_tok=[");
++                for (int i = 0; i < cnt; ++i) {
++                    const int32_t mid = recent_miss_tok_[ptu][static_cast<std::size_t>(i)];
++                    t_pos += std::snprintf(
++                        tok_buf + t_pos, sizeof(tok_buf) - static_cast<std::size_t>(t_pos),
++                        "%s%d(%s)", i > 0 ? "," : "", mid, shortlist::token_region_label(mid));
++                }
++                std::snprintf(tok_buf + t_pos, sizeof(tok_buf) - static_cast<std::size_t>(t_pos), "]");
++            }
 +            std::fprintf(stderr,
-+                         "[dflash2_shortlist] seg=%d tier=%d->%d vocab=%d obs=%d misses=%d up=%u down=%u\n",
++                         "[dflash2_shortlist] seg=%d tier=%d->%d vocab=%d obs=%d m=%s up=%u down=%u%s\n",
 +                         segment_mode_, prev_tier, chosen,
-+                         tiers_[static_cast<std::size_t>(chosen)].vocab, obs_count_, last_misses,
-+                         tier_upgrades_, tier_downgrades_);
-+        }
-+    }
++                         tiers_[static_cast<std::size_t>(chosen)].vocab, obs_count_, m_buf,
++                         tier_upgrades_, tier_downgrades_, tok_buf);
+         }
+     }
+-    active_tier_ = chosen;
  }
  
  void DFlash2::sync_active_shortlist(Stream stream) {
-@@ -511,10 +518,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
+@@ -511,10 +556,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
      sync_active_shortlist(stream);
      const SuffixHint hint = suffix_hint_;
      suffix_hint_ = {};
@@ -2982,7 +3042,7 @@ index a15d940f..65d1d715 100644
      if (use_tree) {
          const int max_nodes_tier = (target_nodes <= 16) ? 0 : 1;
          if (use_cuda_graphs_ && graph_ready_) {
-@@ -551,7 +560,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
+@@ -551,7 +598,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
@@ -2991,17 +3051,19 @@ index a15d940f..65d1d715 100644
      for (int t = 0; t < pruned_tiers; ++t) {
          const uint8_t bit = static_cast<uint8_t>(1u << t);
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
-@@ -573,6 +582,9 @@ void DFlash2::reset(Stream stream) {
+@@ -573,6 +620,11 @@ void DFlash2::reset(Stream stream) {
      preprojected_rows_ = 0;
      preprojected_row_index_count_ = 0;
      has_checkpoint_ = false;
 +    reset_ema_state();
 +    tier_upgrades_ = 0;
 +    tier_downgrades_ = 0;
++    clean_down_obs_ = 0;
++    recent_miss_count_.fill(0);
      obs_count_ = 0;
      win_pos_ = 0;
      miss_mask_.fill(0u);
-@@ -583,7 +595,7 @@ void DFlash2::reset(Stream stream) {
+@@ -583,7 +635,7 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -3010,7 +3072,7 @@ index a15d940f..65d1d715 100644
              for (int s = 0; s < hot_slots; ++s) {
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
-@@ -597,6 +609,7 @@ void DFlash2::reset(Stream stream) {
+@@ -597,6 +649,7 @@ void DFlash2::reset(Stream stream) {
  void DFlash2::note_prompt(std::span<const int32_t> tokens, const uint16_t* taps_bf16_dev,
                            int start_token_pos, Stream stream) {
      last_stream_ = stream;
@@ -3018,7 +3080,7 @@ index a15d940f..65d1d715 100644
      if (tokens.empty()) return;
      observe_tokens(tokens);
      if (taps_bf16_dev == nullptr) return;
-@@ -625,6 +638,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -625,6 +678,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
      observe_tokens(verified_tokens);
  
      const int commit_rows = static_cast<int>(verified_tokens.size());
@@ -3028,7 +3090,7 @@ index a15d940f..65d1d715 100644
      const int commit_start = first_verified_pos - 1;
      const int next_pos = commit_start + commit_rows;
      last_stream_ = stream;
-@@ -690,7 +706,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -690,7 +746,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3038,7 +3100,7 @@ index a15d940f..65d1d715 100644
          } else {
              const int32_t safe_anchor = draft::sanitize_token_id(verified_tokens.back(), cfg_.mask_token_id);
              SEPPIA_CHECK(safe_anchor >= 0 && safe_anchor < cfg_.vocab_size,
-@@ -710,7 +727,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -710,7 +767,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3048,7 +3110,7 @@ index a15d940f..65d1d715 100644
          }
          sync_active_shortlist(stream);
          commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
-@@ -878,13 +896,13 @@ void DFlash2::save_checkpoint(Stream stream) {
+@@ -878,13 +936,13 @@ void DFlash2::save_checkpoint(Stream stream) {
      ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
  
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3064,15 +3126,18 @@ index a15d940f..65d1d715 100644
      ckpt_ctx_meta_.push_back(checkpoint_length_);
      ckpt_ctx_meta_.push_back(pruned_tiers);
      ckpt_ctx_meta_.push_back(ckpt_shortlist_.active_tier);
-@@ -910,6 +928,7 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -910,7 +968,10 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
 +    reset_ema_state();
      active_tier_ = ckpt_shortlist_.active_tier;
++    clean_down_obs_ = 0;
++    recent_miss_count_.fill(0);
      obs_count_ = ckpt_shortlist_.obs_count;
      win_pos_ = ckpt_shortlist_.win_pos;
-@@ -932,14 +951,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
+     miss_mask_ = ckpt_shortlist_.miss_mask;
+@@ -932,14 +993,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
  bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                      ShortlistState& out_state) const noexcept {
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3089,7 +3154,7 @@ index a15d940f..65d1d715 100644
      const int ckpt_len = ctx_tokens[2];
      const int pruned = ctx_tokens[3];
      const int tier = ctx_tokens[4];
-@@ -965,6 +984,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
+@@ -965,6 +1026,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
              if (id < -1 || id >= id_limit) return false;
              parsed.hot_ring[tu][static_cast<std::size_t>(s)] = id;
          }
@@ -4266,10 +4331,10 @@ index e146f702..95671160 100644
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
 diff --git a/src/models/common/qwen4_seg.h b/src/models/common/qwen4_seg.h
 new file mode 100644
-index 00000000..5ca908d1
+index 00000000..18b58bb5
 --- /dev/null
 +++ b/src/models/common/qwen4_seg.h
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,161 @@
 +#pragma once
 +
 +#include "models/common/dflash2_config.h"
@@ -4376,6 +4441,58 @@ index 00000000..5ca908d1
 +        }
 +    }
 +    return true;
++}
++
++
++inline constexpr int k_hyst_down_clean_obs_to_tier0 = 64;
++inline constexpr int k_hyst_down_clean_obs_upper = 16;
++
++constexpr const char* token_region_label(int32_t id) noexcept {
++    if (id < 0 || id >= k_vocab) return "OOB";
++    if (id < k_en_end) return "EN";
++    if (id < k_cjk_start) return "GAP1";
++    if (id < k_cjk_end) return "CJK";
++    if (id < k_tail) return "GAP2";
++    return "TAIL";
++}
++
++constexpr int select_tier_hysteresis(int current_tier, int pruned_tiers, int obs_count,
++                                     std::span<const int> tier_misses, int new_non_special_obs,
++                                     int& clean_down_obs, bool enable_hyst) noexcept {
++    int raw = 0;
++    if (obs_count >= 16) {
++        for (int t = 0; t < pruned_tiers; ++t) {
++            if (tier_misses[static_cast<std::size_t>(t)] * 16 > obs_count) raw = t + 1;
++            else break;
++        }
++    }
++    if (!enable_hyst) {
++        clean_down_obs = 0;
++        return raw;
++    }
++    if (raw > current_tier) {
++        clean_down_obs = 0;
++        return raw;
++    }
++    if (raw == current_tier || current_tier <= 0) {
++        clean_down_obs = 0;
++        return current_tier;
++    }
++    const int target = current_tier - 1;
++    const int target_misses = tier_misses[static_cast<std::size_t>(target)];
++    const bool clean = (target == 0) ? (target_misses == 0) : (target_misses <= 1);
++    const int required_obs =
++        (target == 0) ? k_hyst_down_clean_obs_to_tier0 : k_hyst_down_clean_obs_upper;
++    if (clean && obs_count >= 16) {
++        clean_down_obs += new_non_special_obs;
++        if (clean_down_obs >= required_obs) {
++            clean_down_obs = 0;
++            return target;
++        }
++    } else {
++        clean_down_obs = 0;
++    }
++    return current_tier;
 +}
 +
 +}  // namespace seppia::dflash2::shortlist
@@ -6179,7 +6296,7 @@ index 8cb9d951..d3223f60 100644
                          if (!expect_l2) {
                              SEPPIA_TEST_CHECK(l2_hints_off_reason(cf) != "disabled by profile");
 diff --git a/tests/cpu/models/dflash2.cpp b/tests/cpu/models/dflash2.cpp
-index fb02f5f9..255c01c4 100644
+index fb02f5f9..bae7031b 100644
 --- a/tests/cpu/models/dflash2.cpp
 +++ b/tests/cpu/models/dflash2.cpp
 @@ -4,6 +4,7 @@
@@ -6198,7 +6315,7 @@ index fb02f5f9..255c01c4 100644
  #include <array>
  #include <barrier>
  #include <cstddef>
-@@ -987,6 +989,128 @@ void test_concurrent_dflash2_config_and_discovery() {
+@@ -987,6 +989,203 @@ void test_concurrent_dflash2_config_and_discovery() {
      }
  }
  
@@ -6324,14 +6441,90 @@ index fb02f5f9..255c01c4 100644
 +    }
 +}
 +
++
++void test_qwen4_shortlist_hysteresis() {
++    // 1. Ping-pong prevention: alternating 1-2 misses at tier 0 must stay on tier 1 (never bounce 1<->0)
++    int tier = 0;
++    int clean_down = 0;
++    // Upgrade 0 -> 1 when m0=3 (> 32/16 = 2), m1=0
++    {
++        const std::array<int, 2> m = {3, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 1);
++        SEPPIA_TEST_EQ(clean_down, 0);
++    }
++    // 8 consecutive windows where m0 oscillates between 1 and 2 (old code bounced 1->0->1): must stay tier 1
++    for (int step = 0; step < 16; ++step) {
++        const std::array<int, 2> m = {(step % 2 == 0) ? 2 : 1, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 8, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 1);
++        SEPPIA_TEST_EQ(clean_down, 0);
++    }
++    // Even 1 clean window (32 obs with m0=0) followed by 1 miss must NOT drop to tier 0
++    for (int step = 0; step < 8; ++step) {
++        const std::array<int, 2> m = {0, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 1);
++    }
++    SEPPIA_TEST_EQ(clean_down, 32);
++    {
++        const std::array<int, 2> m = {1, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 1);
++        SEPPIA_TEST_EQ(clean_down, 0);
++    }
++
++    // 2. Step-down from tier 2 must land on tier 1 (never jump 2 -> 0)
++    {
++        const std::array<int, 2> m = {3, 3};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 2);
++    }
++    // Clean observations for both tier 0 and tier 1 (m0=0, m1=0): after 16 obs, steps 2 -> 1 (not 0!)
++    for (int step = 0; step < 4; ++step) {
++        const std::array<int, 2> m = {0, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++    }
++    SEPPIA_TEST_EQ(tier, 1);
++    SEPPIA_TEST_EQ(clean_down, 0);
++
++    // 3. Sustained pure-English (64 clean obs with m0=0) smoothly steps down 1 -> 0
++    for (int step = 0; step < 15; ++step) {
++        const std::array<int, 2> m = {0, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 1);
++    }
++    {
++        const std::array<int, 2> m = {0, 0};
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        SEPPIA_TEST_EQ(tier, 0);
++        SEPPIA_TEST_EQ(clean_down, 0);
++    }
++
++    // 4. Legacy mode (enable_hyst=false) reproduces immediate jump 2 -> 0
++    {
++        int legacy_clean = 0;
++        const std::array<int, 2> m = {2, 0};
++        SEPPIA_TEST_EQ(shortlist::select_tier_hysteresis(2, 2, 32, m, 4, legacy_clean, false), 0);
++    }
++
++    // 5. Region labels for diagnostics
++    SEPPIA_TEST_EQ(std::string_view(shortlist::token_region_label(100)), "EN");
++    SEPPIA_TEST_EQ(std::string_view(shortlist::token_region_label(70000)), "GAP1");
++    SEPPIA_TEST_EQ(std::string_view(shortlist::token_region_label(100000)), "CJK");
++    SEPPIA_TEST_EQ(std::string_view(shortlist::token_region_label(200000)), "GAP2");
++    SEPPIA_TEST_EQ(std::string_view(shortlist::token_region_label(248000)), "TAIL");
++}
++
  }
  
  int main() {
-@@ -996,6 +1120,7 @@ int main() {
+@@ -996,6 +1195,8 @@ int main() {
          test_codebook_layout_and_vram_policy();
          test_dflash2_discovery_and_suffix_policy();
          test_shortlist_tier_plan_and_compact_q4_policy();
 +        test_qwen4_segmented_shortlist_invariants();
++        test_qwen4_shortlist_hysteresis();
          test_shared_weights_vocab_and_anchor_validation();
          test_weight_layout_modelopt_nvfp4();
          test_gguf_dflash2_config_and_discovery();
