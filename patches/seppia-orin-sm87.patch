@@ -1509,7 +1509,7 @@ index 3fc4afcc..e81bba15 100644
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..14304086 100644
+index a28379ce..2b111e15 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -1518,8 +1518,8 @@ index a28379ce..14304086 100644
      paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
 +    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
 +    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.20f;
-+        c0_ratio_ = 0.72f;
++        step_cost_ratio_ = 0.068f;
++        c0_ratio_ = 0.70f;
 +    }
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
 +        step_cost_ratio_ = std::max(0.0f, *v);
@@ -1531,6 +1531,31 @@ index a28379ce..14304086 100644
      const std::filesystem::path ckpt_path = resolve_dflash2_path(settings, model_path);
      cfg_ = load_config(ckpt_path);
      const std::size_t free_above_floor = vram::usable_bytes_above_floor(-1, vram_reserve_bytes_);
+@@ -1154,6 +1166,13 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+         } else {
+             exl3_note = ", exl3_strips=off";
+         }
++    } else if (num_tiers_ > 1) {
++        exl3_note = ", shortlist=prefix(";
++        for (int t = 0; t < num_tiers_; ++t) {
++            if (t > 0) exl3_note.push_back('/');
++            exl3_note += std::to_string(tiers_[static_cast<std::size_t>(t)].vocab);
++        }
++        exl3_note += ", q4=" + std::to_string(compact_q4_vocab_) + ")";
+     }
+     char msg[512];
+     const std::string_view wf_name = weights::name_of(weight_format_);
+@@ -1369,7 +1388,9 @@ void DFlash2::init_shortlist(Stream stream) {
+             perf::state().note("dflash2_compact_q4_skipped_vram",
+                                "tight VRAM headroom; skipping compact Q4 shortlist");
+         }
+-        if (shared_.unembed.layout == weights::DenseLayout::s8tc_16x32) {
++        const bool low_bw_keep_tiers =
++            facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
++        if (!low_bw_keep_tiers && shared_.unembed.layout == weights::DenseLayout::s8tc_16x32) {
+             const int keep_pruned = (chosen_tier >= 0) ? (chosen_tier + 1) : 0;
+             if (keep_pruned < pruned_tiers) {
+                 tiers_[static_cast<std::size_t>(keep_pruned)] =
 diff --git a/src/models/common/graph.h b/src/models/common/graph.h
 index 09f1aad5..461c4375 100644
 --- a/src/models/common/graph.h
@@ -1607,7 +1632,7 @@ index 0f0d29f0..0fdb56de 100644
          out.append(short_format_name(plan.drafter_format, false));
          out.append(" · T<=");
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..4c89a3bf 100644
+index fa6e6a45..59451d0c 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1695,7 +1720,7 @@ index fa6e6a45..4c89a3bf 100644
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
-+        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
 +        BatchRequest effective_req = req;
 +        effective_req.bucket_slots = 1;
 +        effective_req.verify_bucket_rows = 0;
@@ -2038,7 +2063,7 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..0e724106 100644
+index e18cfce6..a8516e18 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,7 @@
@@ -2054,7 +2079,7 @@ index e18cfce6..0e724106 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
 +    const bool use_split_ple = step_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2074,7 +2099,7 @@ index e18cfce6..0e724106 100644
 +    if (use_split_ple) {
 +        (void)run_split_ple_graph(key, true, tok_span, perf::state().decode_graph);
 +    } else {
-+        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++        (void)run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
 +    }
      if (state_->has_ple && !ple_uva) {
          state_->ple_consumed_event[0].record(stream_.get());
@@ -2084,7 +2109,7 @@ index e18cfce6..0e724106 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
 +    const bool use_split_ple = greedy_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2105,7 +2130,7 @@ index e18cfce6..0e724106 100644
 +    if (use_split_ple) {
 +        (void)run_split_ple_graph(key, true, tok_span, perf::state().decode_graph);
 +    } else {
-+        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++        (void)run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
 +    }
      if (!fast_greedy) {
          nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
@@ -2116,7 +2141,7 @@ index e18cfce6..0e724106 100644
                      stage_embed_if_host(tok_arr);
 -                    if (state_->has_ple && !ple_uva) {
 +                    static const bool single_ple_graph =
-+                        env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++                        env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
 +                    const bool single_split_ple =
 +                        single_ple_graph && state_->has_ple && !ple_uva &&
 +                        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers &&
@@ -2137,7 +2162,7 @@ index e18cfce6..0e724106 100644
 +                    if (single_split_ple) {
 +                        (void)run_split_ple_graph(key, true, tok_arr, perf::state().decode_graph);
 +                    } else {
-+                        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++                        (void)run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
 +                    }
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
@@ -2150,7 +2175,7 @@ index e18cfce6..0e724106 100644
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
 +            static const bool batch_ple_graph =
-+                env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++                env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
 +            const bool split_ple =
 +                batch_ple_graph && state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
@@ -2180,7 +2205,7 @@ index e18cfce6..0e724106 100644
 +            const model::GraphCaptureResult replay =
 +                split_ple
 +                    ? run_split_ple_graph(key, true, tok_span, perf::state().spec_graph)
-+                    : run_step_graph(key, !state_->has_ple || ple_uva);
++                    : run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
@@ -2270,7 +2295,7 @@ index 0d121dcb..39001fe3 100644
      const int dst = resolve_phys_slot(*state_, dst_ref);
      const int src = resolve_phys_slot(*state_, src_ref);
 diff --git a/src/nn/linear.cpp b/src/nn/linear.cpp
-index 9f89db88..853242aa 100644
+index 9f89db88..ba2a32af 100644
 --- a/src/nn/linear.cpp
 +++ b/src/nn/linear.cpp
 @@ -3,6 +3,7 @@
@@ -2281,12 +2306,20 @@ index 9f89db88..853242aa 100644
  #include "core/perf.h"
  #include "kernels/dense/dense.h"
  #include "kernels/norm/norm.h"
-@@ -735,7 +736,10 @@ LinearPath pick_linear_path(const weights::Dense& w, int step, const gpu::Facts&
+@@ -731,11 +732,18 @@ LinearPath pick_linear_path(const weights::Dense& w, int step, const gpu::Facts&
+     if (facts.cc_major >= 8 && kernels::dense::supports_native_wide_gemv(*mw, step)) {
+         return LinearPath::native_wide;
+     }
++    static const bool short_bf16 = env::flag("SEPPIA_ORIN_Q8_BF16").value_or(false);
++    if (!facts.has_fp8 && !(short_bf16 && step < 128) &&
++        kernels::dense::supports_q8_tc_gemm(*mw, step, facts)) {
++        return LinearPath::q8_tc;
++    }
+     if (facts.cc_major >= 8 && kernels::dense::supports_small_gemm_q8(*mw, step)) {
          return LinearPath::small_gemm_q8;
      }
      if (can_prefill_fp8_dequant(*mw, step, facts)) return LinearPath::fp8_dequant;
 -    if (kernels::dense::supports_q8_tc_gemm(*mw, step, facts)) return LinearPath::q8_tc;
-+    static const bool short_bf16 = env::flag("SEPPIA_ORIN_Q8_BF16").value_or(false);
 +    if (!(short_bf16 && step < 128) && kernels::dense::supports_q8_tc_gemm(*mw, step, facts)) {
 +        return LinearPath::q8_tc;
 +    }
