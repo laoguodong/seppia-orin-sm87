@@ -1362,58 +1362,10 @@ index 33ababce..330562a2 100644
              unpack4(hi, out_bf16x2 + 8 + 2 * gth);
          }
 diff --git a/src/kernels/moe/s8tc_device.cuh b/src/kernels/moe/s8tc_device.cuh
-index 1e418205..145b6545 100644
+index 1e418205..558c51f1 100644
 --- a/src/kernels/moe/s8tc_device.cuh
 +++ b/src/kernels/moe/s8tc_device.cuh
-@@ -28,6 +28,38 @@ __device__ __forceinline__ int dp4a_u4(uint4 a, uint4 b) {
-     return __dp4a(static_cast<int32_t>(a.w), static_cast<int32_t>(b.w), dp);
- }
- 
-+__device__ __forceinline__ int32_t pdl_ro_i32(const int32_t* p) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-+    return pdl_load_gpu_relaxed_i32(p);
-+#else
-+    return __ldg(p);
-+#endif
-+}
-+
-+__device__ __forceinline__ uint32_t pdl_ro_u32(const uint32_t* p) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-+    return pdl_load_gpu_relaxed_u32(p);
-+#else
-+    return __ldg(p);
-+#endif
-+}
-+
-+__device__ __forceinline__ float pdl_ro_f32(const float* p) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-+    return pdl_load_gpu_relaxed_f32(p);
-+#else
-+    return __ldg(p);
-+#endif
-+}
-+
-+__device__ __forceinline__ float2 pdl_ro_f32x2(const float2* p) {
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-+    return pdl_load_gpu_relaxed_f32x2(p);
-+#else
-+    return __ldg(p);
-+#endif
-+}
-+
- struct alignas(16) S8tcWorklist {
-     int32_t n_active;
-     int32_t pad[3];
-@@ -102,7 +134,7 @@ __device__ __forceinline__ void quantize_block32_q8(const uint16_t* __restrict__
-     amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 2));
-     amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 1));
-     const float d = amax * (1.0f / 127.0f);
--    const float inv_d = (amax >= 1e-30f) ? (127.0f / amax) : 0.0f;
-+    const float inv_d = (amax >= 1e-30f) ? (127.0f * __frcp_rn(amax)) : 0.0f;
-     const float2 f0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.x));
-     const float2 f1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.y));
-     const float2 f2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.z));
-@@ -330,10 +362,10 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
+@@ -330,10 +330,10 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
      float (&acc)[BT][4]) {
      uint32_t a_op[4];
      if constexpr (k_fmt == ExpertFormat::iq4_xs) {
@@ -1429,7 +1381,7 @@ index 1e418205..145b6545 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00f..2500002d 100644
+index c5aea00f..614d325f 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
 @@ -2,6 +2,7 @@
@@ -1440,7 +1392,7 @@ index c5aea00f..2500002d 100644
  #include "kernels/moe/s8tc_device.cuh"
  
  #include <algorithm>
-@@ -75,19 +76,45 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
+@@ -75,6 +76,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
      const int t0 = 2 * gth;
      const int n_q = n_blks * 8;
      if constexpr (BT == 1) {
@@ -1449,9 +1401,9 @@ index c5aea00f..2500002d 100644
 +#pragma unroll 1
 +                for (int sb = 0; sb < n_sb; ++sb) {
 +                    const int base = start_chunk * n_blks + sb * 8;
-+                    const uint32_t lo = pdl_ro_u32(inter_qs + base * 8 + lane);
-+                    const uint32_t hi = pdl_ro_u32(inter_qs + base * 8 + lane + 32);
-+                    const float scale = pdl_ro_f32x2(inter_ds + base + (lane & 7)).x;
++                    const uint32_t lo = pdl_load_gpu_relaxed_u32(inter_qs + base * 8 + lane);
++                    const uint32_t hi = pdl_load_gpu_relaxed_u32(inter_qs + base * 8 + lane + 32);
++                    const float scale = pdl_load_gpu_relaxed_f32x2(inter_ds + base + (lane & 7)).x;
 +                    auto load_b = [&](int, int blk, uint32_t& b0, uint32_t& b1) {
 +                        const int src = (blk & 3) * 8 + gth;
 +                        const uint32_t word = (blk & 4) ? hi : lo;
@@ -1473,105 +1425,8 @@ index c5aea00f..2500002d 100644
          const int off_g0 = (gid < m_chunk) ? ((start_chunk + gid) * n_q + gth) : -1;
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
-         auto load_b = [&](int, int blk, uint32_t& b0, uint32_t& b1) {
-             if (off_g0 >= 0) {
-                 const int idx_q = off_g0 + blk * 8;
--                b0 = inter_qs[idx_q];
--                b1 = inter_qs[idx_q + 4];
-+                b0 = pdl_ro_u32(inter_qs + idx_q);
-+                b1 = pdl_ro_u32(inter_qs + idx_q + 4);
-             }
-         };
-         auto load_ds = [&](int, int blk, float2& xd0, float2& xd1) {
--            xd0 = (off_00 >= 0) ? inter_ds[off_00 + blk] : make_float2(0.0f, 0.0f);
--            xd1 = (off_10 >= 0) ? inter_ds[off_10 + blk] : make_float2(0.0f, 0.0f);
-+            xd0 = (off_00 >= 0) ? pdl_ro_f32x2(inter_ds + off_00 + blk) : make_float2(0.0f, 0.0f);
-+            xd1 = (off_10 >= 0) ? pdl_ro_f32x2(inter_ds + off_10 + blk) : make_float2(0.0f, 0.0f);
-         };
- #pragma unroll 1
-         for (int sb = 0; sb < n_sb; ++sb) {
-@@ -100,8 +127,8 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
-             const int mi = bt * 8 + gid;
-             if (mi < m_chunk) {
-                 const int idx_q = (start_chunk + mi) * n_q + blk * 8 + gth;
--                b0 = inter_qs[idx_q];
--                b1 = inter_qs[idx_q + 4];
-+                b0 = pdl_ro_u32(inter_qs + idx_q);
-+                b1 = pdl_ro_u32(inter_qs + idx_q + 4);
-             }
-         };
-         auto load_ds = [&](int bt, int blk, float2& xd0, float2& xd1) {
-@@ -146,18 +173,18 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
-     const int tile_cta = static_cast<int>(blockIdx.x);
-     const int u = static_cast<int>(blockIdx.y);
-     pdl_wait();
--    if (u >= pdl_load_gpu_relaxed_i32(&wl->n_active)) {
-+    if (u >= pdl_ro_i32(&wl->n_active)) {
-         pdl_trigger();
-         return;
-     }
- 
--    const int cnt = pdl_load_gpu_relaxed_i32(&wl->exp_cnt[u]);
-+    const int cnt = pdl_ro_i32(&wl->exp_cnt[u]);
-     if (cnt <= 0) {
-         pdl_trigger();
-         return;
-     }
--    const int e = pdl_load_gpu_relaxed_i32(&wl->uexp[u]);
--    const int start = pdl_load_gpu_relaxed_i32(&wl->exp_start[u]);
-+    const int e = pdl_ro_i32(&wl->uexp[u]);
-+    const int start = pdl_ro_i32(&wl->exp_start[u]);
- 
-     const int tid = static_cast<int>(threadIdx.x);
-     const int wid = tid >> 5;
-@@ -179,9 +206,9 @@ moe_down_s8tc_persistent_kernel(const S8tcWorklist* __restrict__ wl,
-         const int m_chunk = min(MaxBT * 8, cnt - chunk);
-         const bool has_bt1 = (MaxBT == 2) && (m_chunk > 8);
-         if (tid < m_chunk) {
--            const int sl = pdl_load_gpu_relaxed_i32(&wl->sorted_slot[start + chunk + tid]);
-+            const int sl = pdl_ro_i32(&wl->sorted_slot[start + chunk + tid]);
-             s_slot[tid] = sl;
--            s_tw[tid] = pdl_load_gpu_relaxed_f32(wts + sl);
-+            s_tw[tid] = pdl_ro_f32(wts + sl);
-         }
-         __syncthreads();
- 
-@@ -537,17 +564,17 @@ moe_down_shared_s8tc_kernel(const S8tcWorklist* __restrict__ wl,
-     __shared__ float s_tw[8];
- 
-     const int u = by - 1;
--    if (u >= pdl_load_gpu_relaxed_i32(&wl->n_active)) {
-+    if (u >= pdl_ro_i32(&wl->n_active)) {
-         pdl_trigger();
-         return;
-     }
--    const int cnt = pdl_load_gpu_relaxed_i32(&wl->exp_cnt[u]);
-+    const int cnt = pdl_ro_i32(&wl->exp_cnt[u]);
-     if (cnt <= 0) {
-         pdl_trigger();
-         return;
-     }
--    const int e = pdl_load_gpu_relaxed_i32(&wl->uexp[u]);
--    const int start = pdl_load_gpu_relaxed_i32(&wl->exp_start[u]);
-+    const int e = pdl_ro_i32(&wl->uexp[u]);
-+    const int start = pdl_ro_i32(&wl->exp_start[u]);
- 
-     const int gid = lane >> 2;
-     const int gth = lane & 3;
-@@ -563,9 +590,9 @@ moe_down_shared_s8tc_kernel(const S8tcWorklist* __restrict__ wl,
-     for (int chunk = 0; chunk < cnt; chunk += 8) {
-         const int m_chunk = min(8, cnt - chunk);
-         if (tid < m_chunk) {
--            const int sl = pdl_load_gpu_relaxed_i32(&wl->sorted_slot[start + chunk + tid]);
-+            const int sl = pdl_ro_i32(&wl->sorted_slot[start + chunk + tid]);
-             s_slot[tid] = sl;
--            s_tw[tid] = pdl_load_gpu_relaxed_f32(wts + sl);
-+            s_tw[tid] = pdl_ro_f32(wts + sl);
-         }
-         __syncthreads();
- 
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef7..5fdc163c 100644
+index 67335ef7..0a9fa030 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -1601,24 +1456,6 @@ index 67335ef7..5fdc163c 100644
  __global__ void __launch_bounds__(256)
  s8tc_build_worklist_wide_kernel(const int32_t* __restrict__ idx, int nslots, int top_k,
                                  S8tcWorklist* __restrict__ wl) {
-@@ -306,13 +319,13 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
-         auto load_b = [&](int, int xb, uint32_t& b0, uint32_t& b1) {
-             if (off_g0 >= 0) {
-                 const int idx_q = off_g0 + xb * 8;
--                b0 = x_qs[idx_q];
--                b1 = x_qs[idx_q + 4];
-+                b0 = pdl_ro_u32(x_qs + idx_q);
-+                b1 = pdl_ro_u32(x_qs + idx_q + 4);
-             }
-         };
-         auto load_ds = [&](int, int xb, float2& xd0, float2& xd1) {
--            xd0 = (off_00 >= 0) ? x_ds[off_00 + xb] : make_float2(0.0f, 0.0f);
--            xd1 = (off_10 >= 0) ? x_ds[off_10 + xb] : make_float2(0.0f, 0.0f);
-+            xd0 = (off_00 >= 0) ? pdl_ro_f32x2(x_ds + off_00 + xb) : make_float2(0.0f, 0.0f);
-+            xd1 = (off_10 >= 0) ? pdl_ro_f32x2(x_ds + off_10 + xb) : make_float2(0.0f, 0.0f);
-         };
- #pragma unroll 1
-         for (int sb = sb_begin; sb < sb_end; ++sb) {
 @@ -344,8 +357,35 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
      }
  }
@@ -1633,9 +1470,9 @@ index 67335ef7..5fdc163c 100644
 +#pragma unroll 1
 +    for (int sb = sb_begin; sb < sb_end; ++sb) {
 +        const int base = tok * n_x_blks + sb * 8;
-+        const uint32_t lo = pdl_ro_u32(x_qs + base * 8 + lane);
-+        const uint32_t hi = pdl_ro_u32(x_qs + base * 8 + lane + 32);
-+        const float scale = pdl_ro_f32x2(x_ds + base + (lane & 7)).x;
++        const uint32_t lo = pdl_load_gpu_relaxed_u32(x_qs + base * 8 + lane);
++        const uint32_t hi = pdl_load_gpu_relaxed_u32(x_qs + base * 8 + lane + 32);
++        const float scale = pdl_load_gpu_relaxed_f32x2(x_ds + base + (lane & 7)).x;
 +        auto load_b = [&](int blk, uint32_t& b0, uint32_t& b1) {
 +            const int src = (blk & 3) * 8 + gth;
 +            const uint32_t word = (blk & 4) ? hi : lo;
@@ -1656,40 +1493,6 @@ index 67335ef7..5fdc163c 100644
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
  __global__ void __launch_bounds__(KWarps * 128, (KWarps == 4) ? 1 : ((MaxBT == 2) ? 2 : 3))
  #else
-@@ -384,17 +424,17 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
-         (void)idx;
-         (void)nslots;
-         (void)top_k;
--        if (u >= pdl_load_gpu_relaxed_i32(&wl->n_active)) {
-+        if (u >= pdl_ro_i32(&wl->n_active)) {
-             pdl_trigger();
-             return;
-         }
--        cnt = pdl_load_gpu_relaxed_i32(&wl->exp_cnt[u]);
-+        cnt = pdl_ro_i32(&wl->exp_cnt[u]);
-         if (cnt <= 0) {
-             pdl_trigger();
-             return;
-         }
--        e = pdl_load_gpu_relaxed_i32(&wl->uexp[u]);
--        start = pdl_load_gpu_relaxed_i32(&wl->exp_start[u]);
-+        e = pdl_ro_i32(&wl->uexp[u]);
-+        start = pdl_ro_i32(&wl->exp_start[u]);
-     } else {
-         __shared__ int s_uexp[k_s8tc_m1_max_slots];
-         __shared__ uint64_t s_umask[k_s8tc_m1_max_slots];
-@@ -457,9 +497,9 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
-         if constexpr (!k_fuse_wl) {
-             if (tid < m_chunk) {
-                 const int pos = start + chunk + tid;
--                s_tok[tid] = pdl_load_gpu_relaxed_i32(&wl->sorted_tok[pos]);
-+                s_tok[tid] = pdl_ro_i32(&wl->sorted_tok[pos]);
-                 if (!k_emit_q8 || delta_gu != nullptr) {
--                    s_slot[tid] = pdl_load_gpu_relaxed_i32(&wl->sorted_slot[pos]);
-+                    s_slot[tid] = pdl_ro_i32(&wl->sorted_slot[pos]);
-                 }
-             }
-         } else {
 @@ -484,7 +524,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
              acc[bt][3] = 0.0f;
          }
@@ -1708,15 +1511,6 @@ index 67335ef7..5fdc163c 100644
                  if (has_bt1) {
                      moe_up_run_sb<k_fmt, 2, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
                                                        sb_begin, sb_end, lane, gid, gth, acc);
-@@ -560,7 +609,7 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
-                     (void)out_bf16;
-                     const float amax = warp_reduce_max(fabsf(v));
-                     const float d = amax * (1.0f / 127.0f);
--                    const float inv_d = (amax >= 1e-30f) ? (127.0f / amax) : 0.0f;
-+                    const float inv_d = (amax >= 1e-30f) ? (127.0f * __frcp_rn(amax)) : 0.0f;
-                     const int q =
-                         (amax >= 1e-30f) ? max(-127, min(127, __float2int_rn(v * inv_d))) : 0;
-                     const uint32_t b0 = static_cast<uint32_t>(q) & 0xFFu;
 @@ -574,9 +623,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
                              b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
                      }
@@ -1736,77 +1530,7 @@ index 67335ef7..5fdc163c 100644
                      }
                      if (lane == 0) {
                          inter_ds[pos_blk] = make_float2(d, d * static_cast<float>(sum_q));
-@@ -715,7 +771,7 @@ moe_up_shared_s8tc_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __restri
-             const float v = s_g[0][wid][lane];
-             const float amax = warp_reduce_max(fabsf(v));
-             const float d = amax * (1.0f / 127.0f);
--            const float inv_d = (amax >= 1e-30f) ? (127.0f / amax) : 0.0f;
-+            const float inv_d = (amax >= 1e-30f) ? (127.0f * __frcp_rn(amax)) : 0.0f;
-             const int q = (amax >= 1e-30f) ? max(-127, min(127, __float2int_rn(v * inv_d))) : 0;
-             const uint32_t b0 = static_cast<uint32_t>(q) & 0xFFu;
-             const uint32_t b1 = __shfl_xor_sync(0xFFFFFFFFu, b0, 1);
-@@ -727,10 +783,14 @@ moe_up_shared_s8tc_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __restri
-                     b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-             }
-             int sum_q = q;
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-+            sum_q = __reduce_add_sync(0xffffffffu, q);
-+#else
- #pragma unroll
-             for (int off = 16; off > 0; off >>= 1) {
-                 sum_q += __shfl_xor_sync(0xFFFFFFFFu, sum_q, off);
-             }
-+#endif
-             if (lane == 0) {
-                 sh_inter_ds[dst_blk] = make_float2(d, d * static_cast<float>(sum_q));
-             }
-@@ -815,8 +875,19 @@ moe_up_shared_s8tc_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __restri
- 
-         float acc[1][4] = {{0.0f, 0.0f, 0.0f, 0.0f}};
-         if (sb_begin < sb_end) {
--            moe_up_run_sb<k_fmt, 1, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
--                                              sb_begin, sb_end, lane, gid, gth, acc);
-+            if constexpr (k_fmt == ExpertFormat::iq4_xs) {
-+                if (m_chunk == 1) {
-+                    moe_up_iq4_single<E>(w_strip, x_qs, x_ds, s_tok[0], n_x_blks, sb_begin,
-+                                         sb_end, lane, acc[0]);
-+                } else {
-+                    moe_up_run_sb<k_fmt, 1, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk,
-+                                                      n_x_blks, sb_begin, sb_end, lane, gid, gth,
-+                                                      acc);
-+                }
-+            } else {
-+                moe_up_run_sb<k_fmt, 1, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
-+                                                  sb_begin, sb_end, lane, gid, gth, acc);
-+            }
-         }
- 
-         const int t0 = 2 * gth;
-@@ -865,7 +936,7 @@ moe_up_shared_s8tc_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __restri
-             const float v = round_bf16(swiglu_act<k_softcap>(g_val, u_val, swiglu_limit));
-             const float amax = warp_reduce_max(fabsf(v));
-             const float d = amax * (1.0f / 127.0f);
--            const float inv_d = (amax >= 1e-30f) ? (127.0f / amax) : 0.0f;
-+            const float inv_d = (amax >= 1e-30f) ? (127.0f * __frcp_rn(amax)) : 0.0f;
-             const int q = (amax >= 1e-30f) ? max(-127, min(127, __float2int_rn(v * inv_d))) : 0;
-             const uint32_t b0 = static_cast<uint32_t>(q) & 0xFFu;
-             const uint32_t b1 = __shfl_xor_sync(0xFFFFFFFFu, b0, 1);
-@@ -877,10 +948,14 @@ moe_up_shared_s8tc_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __restri
-                 inter_qs[pos_blk * 8u + (lane >> 2)] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-             }
-             int sum_q = q;
-+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-+            sum_q = __reduce_add_sync(0xffffffffu, q);
-+#else
- #pragma unroll
-             for (int off = 16; off > 0; off >>= 1) {
-                 sum_q += __shfl_xor_sync(0xFFFFFFFFu, sum_q, off);
-             }
-+#endif
-             if (lane == 0) {
-                 inter_ds[pos_blk] = make_float2(d, d * static_cast<float>(sum_q));
-             }
-@@ -904,7 +979,8 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
+@@ -904,7 +960,8 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
      }
  }
  
@@ -1816,7 +1540,7 @@ index 67335ef7..5fdc163c 100644
  void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, const uint32_t* x_qs,
                                    const float2* x_ds, int m, const uint8_t* w, bool split,
                                    bool softcap, bool evict_first, bool enable_pdl,
-@@ -922,7 +998,7 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
+@@ -922,7 +979,7 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
                  std::decay_t<decltype(evict_c)>::value ? l2::Evict::first : l2::Evict::none;
              constexpr auto k_fn =
                  moe_up_s8tc_persistent_kernel<k_fmt, k_sp, k_sc, k_emit_q8, k_fuse_wl, MaxBT,
@@ -1825,7 +1549,7 @@ index 67335ef7..5fdc163c 100644
              CUDA_CHECK(pdl_launch(k_fn, grid, dim3(KWarps * 128), 0, stream, enable_pdl, s.wl, idx,
                                    nslots, shape.top_k, x_qs, x_ds, w, shape.hidden, shape.inter,
                                    out_bf16, s.inter_qs, s.inter_ds, delta_gu, shape.swiglu_limit));
-@@ -985,6 +1061,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
+@@ -985,6 +1042,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
                                                         out_bf16, delta_gu, stream);
  }
  
@@ -1860,7 +1584,7 @@ index 67335ef7..5fdc163c 100644
  }  // namespace
  
  namespace detail {
-@@ -998,21 +1102,44 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+@@ -998,21 +1083,44 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
      if (!has_x_q8) {
          launch_prep_up(x_bf16, idx, m, shape.hidden, shape.top_k, s, policy.pdl, stream);
          dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
