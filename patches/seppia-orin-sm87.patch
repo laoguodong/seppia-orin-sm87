@@ -3755,7 +3755,7 @@ index 57eef2e4..539fdeb8 100644
  }
  
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..a7130f88 100644
+index a28379ce..3c1bf9ec 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -1,4 +1,5 @@
@@ -3944,7 +3944,7 @@ index a28379ce..a7130f88 100644
          hot_cursor_[static_cast<std::size_t>(t)] = 0;
          hot_gen_[static_cast<std::size_t>(t)] = 0;
          off += static_cast<std::size_t>(st.vocab);
-@@ -1343,10 +1404,14 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1343,10 +1404,17 @@ void DFlash2::init_shortlist(Stream stream) {
                                 cudaMemcpyHostToDevice, stream));
      if (kernels::supports_compact_q4_head(shared_.unembed) && num_tiers_ > 1 && max_tokens_ >= 1 &&
          cfg_.selector_top_k <= k_q4_max_top_k) {
@@ -3953,14 +3953,17 @@ index a28379ce..a7130f88 100644
          std::size_t free_bytes = 0;
          std::size_t total_bytes = 0;
          CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
-+        if (facts_.integrated) {
-+            free_bytes = std::min(free_bytes, os::host_mem_info().effective_available_bytes());
++        if (facts_.cc() == 87) {
++            if (const std::size_t host_avail = os::host_mem_info().effective_available_bytes();
++                host_avail > 0) {
++                free_bytes = std::min(free_bytes, host_avail);
++            }
 +        }
 +        const int32_t* static_map = nullptr;
          int chosen_tier = -1;
          int chosen_vocab = 0;
          std::size_t chosen_bytes = 0;
-@@ -1354,6 +1419,7 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1354,6 +1422,7 @@ void DFlash2::init_shortlist(Stream stream) {
              const int cand_vocab = tiers_[static_cast<std::size_t>(t)].hot_offset;
              const std::size_t cand_bytes = q4_lm_head_bytes(cand_vocab, shared_.unembed.cols);
              if (should_build_compact_q4(free_bytes, vram_reserve_bytes_, cand_bytes)) {
@@ -3968,7 +3971,7 @@ index a28379ce..a7130f88 100644
                  chosen_tier = t;
                  chosen_vocab = cand_vocab;
                  chosen_bytes = cand_bytes;
-@@ -1363,13 +1429,13 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1363,13 +1432,13 @@ void DFlash2::init_shortlist(Stream stream) {
          if (chosen_vocab > 0) {
              compact_q4_buf_ = cuda::DeviceBuffer(chosen_bytes);
              kernels::repack_to_q4_tiles(shared_.unembed, chosen_vocab, compact_q4_buf_.data(),
