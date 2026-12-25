@@ -1647,7 +1647,7 @@ index 1462abbc..683ef131 100644
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
 diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
-index 3fc4afcc..37e7a0c5 100644
+index 3fc4afcc..0489ba38 100644
 --- a/src/models/common/dflash2.h
 +++ b/src/models/common/dflash2.h
 @@ -228,7 +228,7 @@ class DFlash2 final : public draft::Drafter {
@@ -1671,15 +1671,17 @@ index 3fc4afcc..37e7a0c5 100644
      void retain_slot_prefix(int32_t slot_id, int prefix_tokens, Stream stream) override;
      void observe_slot(int32_t slot_id, int start_token_pos, std::span<const int32_t> tokens,
                        const uint16_t* taps_bf16_dev, Stream stream) override;
-@@ -301,6 +306,7 @@ class DFlash2 final : public draft::Drafter {
+@@ -301,6 +306,9 @@ class DFlash2 final : public draft::Drafter {
      float min_confidence_ = 0.0f;
      float step_cost_ratio_ = 0.0f;
      float c0_ratio_ = 0.0f;
++    float p0_min_ = 0.0f;
++    float cum_floor_ = 0.0f;
 +    bool allow_tree_mode_ = true;
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
-@@ -378,8 +384,22 @@ class DFlash2 final : public draft::Drafter {
+@@ -378,8 +386,22 @@ class DFlash2 final : public draft::Drafter {
      bool parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                 ShortlistState& out_state) const noexcept;
  
@@ -1725,6 +1727,50 @@ index a15d940f..ddcefc78 100644
      p.count_dev = &params_dev_->draft_count;
      p.max_tokens = max_tokens_;
      p.host_count = -1;
+diff --git a/src/models/common/dflash2/graph.cpp b/src/models/common/dflash2/graph.cpp
+index 93593abc..d97cb05a 100644
+--- a/src/models/common/dflash2/graph.cpp
++++ b/src/models/common/dflash2/graph.cpp
+@@ -34,6 +34,8 @@ struct DraftView {
+     float min_confidence = 0.0f;
+     float step_cost_ratio = 0.0f;
+     float c0_ratio = 0.0f;
++    float p0_min = 0.0f;
++    float cum_floor = 0.0f;
+     nn::Embedding embed{};
+     nn::LmHead lm_head{};
+     nn::RmsNorm<__nv_bfloat16> final_norm{};
+@@ -971,7 +973,7 @@ void run_draft_graph(const DraftView& v, nn::Ctx& c) {
+                                    v.params->draft_confidences, v.min_confidence, c.stream,
+                                    &v.params->top_k, &v.params->top_p, &v.params->seed,
+                                    v.params->sparse_ids, v.params->sparse_probs, v.step_cost_ratio,
+-                                   v.c0_ratio);
++                                   v.c0_ratio, v.p0_min, v.cum_floor);
+         }
+     }
+ }
+@@ -1271,6 +1273,8 @@ void DFlash2::run_draft_pass(nn::Ctx& c, int tier_idx, bool tree_mode, int num_s
+     dv.min_confidence = batched ? 0.0f : min_confidence_;
+     dv.step_cost_ratio = batched ? 0.0f : step_cost_ratio_;
+     dv.c0_ratio = batched ? 0.0f : c0_ratio_;
++    dv.p0_min = batched ? 0.0f : p0_min_;
++    dv.cum_floor = batched ? 0.0f : cum_floor_;
+     dv.embed = {shared_.embed, shared_.embed_norm_dev, &paths_, cfg_.rms_norm_eps};
+     dv.lm_head = {shared_.unembed, &facts_, &paths_, k_blas_ws_bytes};
+     dv.final_norm = final_norm_;
+diff --git a/src/models/common/dflash2/kernels.h b/src/models/common/dflash2/kernels.h
+index b0d2194a..8e935b30 100644
+--- a/src/models/common/dflash2/kernels.h
++++ b/src/models/common/dflash2/kernels.h
+@@ -133,7 +133,7 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
+                    const int32_t* top_k_dev = nullptr, const float* top_p_dev = nullptr,
+                    const uint64_t* seed_dev = nullptr, int32_t* sparse_ids_out = nullptr,
+                    float* sparse_probs_out = nullptr, float step_cost_ratio = 0.0f,
+-                   float c0_ratio = 0.0f);
++                   float c0_ratio = 0.0f, float p0_min = 0.0f, float cum_floor = 0.0f);
+ 
+ void selector_tree(const int32_t* cand_ids, const float* unary_logits, const __nv_bfloat16* h_sel,
+                    const weights::Dense& pred_codebook, const weights::Dense& succ_codebook,
 diff --git a/src/models/common/dflash2/kernels/q4_topk.cu b/src/models/common/dflash2/kernels/q4_topk.cu
 index 766495a5..49e1d395 100644
 --- a/src/models/common/dflash2/kernels/q4_topk.cu
@@ -2014,10 +2060,57 @@ index 766495a5..49e1d395 100644
                                       q4_blocks, total_chunks, use_l2, stream);
          } else if (chunk <= 16) {
 diff --git a/src/models/common/dflash2/kernels/select_walk.cu b/src/models/common/dflash2/kernels/select_walk.cu
-index 57eef2e4..069cbc6e 100644
+index 57eef2e4..d740f2bb 100644
 --- a/src/models/common/dflash2/kernels/select_walk.cu
 +++ b/src/models/common/dflash2/kernels/select_walk.cu
-@@ -173,7 +173,11 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+@@ -35,6 +35,36 @@ __device__ __forceinline__ void bellman_step(float step_prob, int slot, float st
+     if (cum_surv <= best_rate * step_cost_ratio) sm_stop = 1;
+ }
+ 
++__device__ __forceinline__ void orin_curve_step(float step_prob, int slot, float p0_min,
++                                                float cum_floor, float& cum_surv, float& exp_toks,
++                                                float& best_rate, int& best_k, int& sm_stop) {
++    // Real Orin T(m) (ms) for m=1..8 (k = m - 1 = 0..7):
++    // m=1: 20.7 (decode_graph), m=2..8: fwd_prof + ~2.7ms fixed spec/PLE overhead.
++    constexpr float k_t_ms[8] = {20.7f, 27.0f, 29.2f, 31.3f, 33.0f, 35.5f, 36.3f, 38.4f};
++    if (slot == 0) {
++        best_k = 0;
++        best_rate = 1.0f / k_t_ms[0];
++        if (step_prob < p0_min) {
++            sm_stop = 1;
++            return;
++        }
++    }
++    constexpr float k_cal = 0.95f;
++    cum_surv *= step_prob * k_cal;
++    exp_toks += cum_surv;
++    const int k = slot + 1;
++    const float tk = (k < 8) ? k_t_ms[k] : (k_t_ms[7] + static_cast<float>(k - 7) * 2.1f);
++    const float rate = exp_toks / tk;
++    if (rate > best_rate) {
++        best_rate = rate;
++        best_k = k;
++    }
++    const float dt = (k + 1 < 8) ? (k_t_ms[k + 1] - tk) : 2.1f;
++    if (cum_surv <= best_rate * dt || cum_surv < cum_floor) {
++        sm_stop = 1;
++    }
++}
++
+ __device__ __forceinline__ bool warp_argmax_scores(const float* sm_scores, int top_k, int lane,
+                                                    float val, float& best_val, int& best_idx) {
+     const bool any_nan = (__any_sync(0xFFFFFFFFu, (lane < top_k) && (val != val)) != 0);
+@@ -80,7 +110,8 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+                      float conf_threshold, const int32_t* __restrict__ top_k_dev,
+                      const float* __restrict__ top_p_dev, const uint64_t* __restrict__ seed_dev,
+                      int32_t* __restrict__ sparse_ids_out, float* __restrict__ sparse_probs_out,
+-                     float step_cost_ratio, float c0_ratio, uint32_t zero_opaque) {
++                     float step_cost_ratio, float c0_ratio, float p0_min, float cum_floor,
++                     uint32_t zero_opaque) {
+     constexpr int k_warps = 16;
+     const int tid = static_cast<int>(threadIdx.x);
+     const int warp = tid >> 5;
+@@ -173,7 +204,11 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
                      draft_tokens_out[slot] = chosen;
                      sm_pred_tok = chosen;
                      if (adaptive) {
@@ -2030,18 +2123,54 @@ index 57eef2e4..069cbc6e 100644
                                       best_rate, best_k, sm_stop);
                      }
                  }
+@@ -203,8 +238,13 @@ selector_walk_kernel(const int32_t* __restrict__ cand_ids, const float* __restri
+                     draft_tokens_out[slot] = chosen;
+                     sm_pred_tok = chosen;
+                     if (adaptive) {
+-                        bellman_step(max_prob, slot, step_cost_ratio, cum_surv, exp_toks, best_rate,
+-                                     best_k, sm_stop);
++                        if (p0_min > 0.0f || cum_floor > 0.0f) {
++                            orin_curve_step(max_prob, slot, p0_min, cum_floor, cum_surv, exp_toks,
++                                            best_rate, best_k, sm_stop);
++                        } else {
++                            bellman_step(max_prob, slot, step_cost_ratio, cum_surv, exp_toks,
++                                         best_rate, best_k, sm_stop);
++                        }
+                     }
+                 }
+             }
+@@ -337,7 +377,7 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
+                    float* draft_confidences_out, float conf_threshold, Stream stream,
+                    const int32_t* top_k_dev, const float* top_p_dev, const uint64_t* seed_dev,
+                    int32_t* sparse_ids_out, float* sparse_probs_out, float step_cost_ratio,
+-                   float c0_ratio) {
++                   float c0_ratio, float p0_min, float cum_floor) {
+     SEPPIA_CHECK(cand_ids != nullptr && unary_logits != nullptr && h_sel != nullptr &&
+                      pred_codebook.data != nullptr && succ_codebook.data != nullptr &&
+                      draft_tokens_out != nullptr,
+@@ -356,7 +396,7 @@ void selector_walk(const int32_t* cand_ids, const float* unary_logits, const __n
+                                   top_k, rank, post_softcap, draft_tokens_out, draft_count_out,
+                                   draft_confidences_out, conf_threshold, top_k_dev, top_p_dev,
+                                   seed_dev, sparse_ids_out, sparse_probs_out, step_cost_ratio,
+-                                  c0_ratio, 0u));
++                                  c0_ratio, p0_min, cum_floor, 0u));
+         });
+ }
+ 
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..66b68697 100644
+index a28379ce..9d7aef27 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
-@@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -557,6 +557,26 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
      paths_.l2_hints =
          facts_.has_l2_evict_first ? gpu::L2HintMode::evict_first : gpu::L2HintMode::off;
      paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
 +    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
 +    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.068f;
++        step_cost_ratio_ = 0.080f;
 +        c0_ratio_ = 0.76f;
++        p0_min_ = 0.48f;
++        cum_floor_ = 0.38f;
 +    }
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
 +        step_cost_ratio_ = std::max(0.0f, *v);
@@ -2049,11 +2178,17 @@ index a28379ce..66b68697 100644
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_C0_RATIO")) {
 +        c0_ratio_ = std::clamp(*v, 0.0f, 1.0f);
 +    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_P0_MIN")) {
++        p0_min_ = std::clamp(*v, 0.0f, 1.0f);
++    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_CUM_FLOOR")) {
++        cum_floor_ = std::clamp(*v, 0.0f, 1.0f);
++    }
 +    allow_tree_mode_ = env::flag("SEPPIA_DFLASH2_TREE").value_or(!low_bw);
      const std::filesystem::path ckpt_path = resolve_dflash2_path(settings, model_path);
      cfg_ = load_config(ckpt_path);
      const std::size_t free_above_floor = vram::usable_bytes_above_floor(-1, vram_reserve_bytes_);
-@@ -1154,15 +1166,25 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1154,15 +1174,25 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
          } else {
              exl3_note = ", exl3_strips=off";
          }
@@ -2076,19 +2211,19 @@ index a28379ce..66b68697 100644
                    "(proj=%.*s, ctx=%.*s), codebooks=%s(%.1f MiB), "
 -                  "draft_ws=%.2f MiB, commit_ws=%.2f MiB, scratch=%.2f MiB, heap=%.1f MiB%s",
 +                  "draft_ws=%.2f MiB, commit_ws=%.2f MiB, scratch=%.2f MiB, heap=%.1f MiB, "
-+                  "step_cost=%.3f, c0=%.2f, q4_smem=%s%s",
++                  "step_cost=%.3f, c0=%.2f, p0_min=%.2f, cum_floor=%.2f, q4_smem=%s%s",
                    cfg_.num_layers, cfg_.block_size, ring_slots_,
                    static_cast<int>(wf_name.size()), wf_name.data(),
                    static_cast<int>(hf_name.size()), hf_name.data(),
-@@ -1173,6 +1195,7 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+@@ -1173,6 +1203,7 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
                    static_cast<double>(commit_ws) / (1024.0 * 1024.0),
                    static_cast<double>(scratch_bytes_) / (1024.0 * 1024.0),
                    static_cast<double>(heap_.used_bytes()) / (1024.0 * 1024.0),
-+                  step_cost_ratio_, c0_ratio_, q4_smem_on ? "on" : "off",
++                  step_cost_ratio_, c0_ratio_, p0_min_, cum_floor_, q4_smem_on ? "on" : "off",
                    exl3_note.c_str());
      log::info(msg);
  }
-@@ -1369,7 +1392,7 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1369,7 +1400,7 @@ void DFlash2::init_shortlist(Stream stream) {
              perf::state().note("dflash2_compact_q4_skipped_vram",
                                 "tight VRAM headroom; skipping compact Q4 shortlist");
          }
