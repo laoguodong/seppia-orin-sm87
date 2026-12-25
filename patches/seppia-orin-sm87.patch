@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 321d6cd..1ae9ec6 100644
+index 321d6cde..1ae9ec6c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -6,6 +6,7 @@ option(SEPPIA_ENABLE_CUDA "Build CUDA backend, kernels, and GPU tests" ON)
@@ -54,7 +54,7 @@ index 321d6cd..1ae9ec6 100644
      endif()
  
 diff --git a/CMakePresets.json b/CMakePresets.json
-index 2258437..9316fdc 100644
+index 22584373..9316fdc2 100644
 --- a/CMakePresets.json
 +++ b/CMakePresets.json
 @@ -75,6 +75,17 @@
@@ -87,7 +87,7 @@ index 2258437..9316fdc 100644
        "name": "release",
        "configurePreset": "release"
 diff --git a/include/seppia/draft.h b/include/seppia/draft.h
-index 6b48025..b955bb1 100644
+index 6b480257..b955bb11 100644
 --- a/include/seppia/draft.h
 +++ b/include/seppia/draft.h
 @@ -47,14 +47,14 @@ enum class Kind : uint8_t {
@@ -108,7 +108,7 @@ index 6b48025..b955bb1 100644
  enum class Mode : uint8_t {
      distribution,
 diff --git a/include/seppia/edit.h b/include/seppia/edit.h
-index 65db587..a5ab99b 100644
+index 65db5870..a5ab99b9 100644
 --- a/include/seppia/edit.h
 +++ b/include/seppia/edit.h
 @@ -22,12 +22,12 @@ enum class Kind : uint8_t {
@@ -127,7 +127,7 @@ index 65db587..a5ab99b 100644
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index 803f242..4076875 100644
+index 803f242a..40768750 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -158,14 +158,14 @@ enum class CancelReason : uint8_t {
@@ -191,7 +191,7 @@ index 803f242..4076875 100644
  constexpr std::string_view name_of(LoraMode m) noexcept {
      return lookup_name(k_lora_mode_names, m);
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
-index f3411d7..b6eb12d 100644
+index f3411d72..b6eb12de 100644
 --- a/include/seppia/gpu.h
 +++ b/include/seppia/gpu.h
 @@ -31,16 +31,16 @@ enum class Preset : uint8_t {
@@ -233,7 +233,7 @@ index f3411d7..b6eb12d 100644
  enum class CtxMode : uint8_t {
      fixed,
 diff --git a/include/seppia/kv.h b/include/seppia/kv.h
-index 41609c4..d612489 100644
+index 41609c40..d612489e 100644
 --- a/include/seppia/kv.h
 +++ b/include/seppia/kv.h
 @@ -28,7 +28,7 @@ enum class Format : uint8_t {
@@ -255,7 +255,7 @@ index 41609c4..d612489 100644
  inline constexpr std::size_t k_format_count = k_format_names.size();
  
 diff --git a/include/seppia/memory_plan.h b/include/seppia/memory_plan.h
-index 69b9d0d..784be5d 100644
+index 69b9d0d1..784be5df 100644
 --- a/include/seppia/memory_plan.h
 +++ b/include/seppia/memory_plan.h
 @@ -59,11 +59,11 @@ enum class ExpertBacking : uint8_t {
@@ -273,7 +273,7 @@ index 69b9d0d..784be5d 100644
  constexpr std::string_view name_of(ExpertBacking backing) noexcept {
      return lookup_name(k_expert_backing_names, backing);
 diff --git a/include/seppia/tier.h b/include/seppia/tier.h
-index bcc8a61..ad6b3ff 100644
+index bcc8a61c..ad6b3ffd 100644
 --- a/include/seppia/tier.h
 +++ b/include/seppia/tier.h
 @@ -42,11 +42,11 @@ enum class CacheIsolation : uint8_t {
@@ -305,7 +305,7 @@ index bcc8a61..ad6b3ff 100644
  constexpr std::string_view name_of(RecurrentStateDtype dtype) noexcept {
      return lookup_name(k_recurrent_state_dtype_names, dtype);
 diff --git a/include/seppia/types.h b/include/seppia/types.h
-index 2426ac0..dc8363f 100644
+index 2426ac0e..dc8363f9 100644
 --- a/include/seppia/types.h
 +++ b/include/seppia/types.h
 @@ -101,12 +101,12 @@ enum class PleIoPreference : uint8_t {
@@ -338,7 +338,7 @@ index 2426ac0..dc8363f 100644
  constexpr std::string_view name_of(SpillMode m) noexcept {
      return lookup_name(k_spill_mode_names, m);
 diff --git a/include/seppia/weights.h b/include/seppia/weights.h
-index 4ac392d..b40ba90 100644
+index 4ac392de..b40ba907 100644
 --- a/include/seppia/weights.h
 +++ b/include/seppia/weights.h
 @@ -103,7 +103,7 @@ enum class DenseFormat : uint8_t {
@@ -389,7 +389,7 @@ index 4ac392d..b40ba90 100644
  using kernels::Exl3Codebook;
  using kernels::ExpertLayout;
 diff --git a/src/cli/doctor.h b/src/cli/doctor.h
-index e538e6d..5341a71 100644
+index e538e6df..5341a71a 100644
 --- a/src/cli/doctor.h
 +++ b/src/cli/doctor.h
 @@ -10,7 +10,17 @@
@@ -537,7 +537,7 @@ index e538e6d..5341a71 100644
                     : std::string("unknown"));
  
 diff --git a/src/cli/serve.cpp b/src/cli/serve.cpp
-index 066641c..b4b6504 100644
+index 066641cb..b4b65044 100644
 --- a/src/cli/serve.cpp
 +++ b/src/cli/serve.cpp
 @@ -36,7 +36,7 @@
@@ -559,7 +559,7 @@ index 066641c..b4b6504 100644
  std::string resolve_key_source(const ArgParser& ap, std::string_view flag_name,
                                 std::string_view file_flag, std::string_view inline_val,
 diff --git a/src/core/os/direct_io.cpp b/src/core/os/direct_io.cpp
-index bfac04b..051bcb4 100644
+index bfac04be..051bcb41 100644
 --- a/src/core/os/direct_io.cpp
 +++ b/src/core/os/direct_io.cpp
 @@ -82,6 +82,9 @@ bool is_aligned_direct_op(const DirectReadOp& op, std::size_t align,
@@ -582,7 +582,7 @@ index bfac04b..051bcb4 100644
              sqe.off = static_cast<uint64_t>(batch[i].aligned_offset_bytes);
              sqe.addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(batch[i].aligned_dst));
 diff --git a/src/core/perf.cpp b/src/core/perf.cpp
-index 1b89b1d..0977c2b 100644
+index 1b89b1de..0977c2b8 100644
 --- a/src/core/perf.cpp
 +++ b/src/core/perf.cpp
 @@ -5,7 +5,17 @@
@@ -740,7 +740,7 @@ index 1b89b1d..0977c2b 100644
      return warns;
  }
 diff --git a/src/engine/kv_pool.cpp b/src/engine/kv_pool.cpp
-index 233a689..00d1a6f 100644
+index 233a6894..00d1a6fe 100644
 --- a/src/engine/kv_pool.cpp
 +++ b/src/engine/kv_pool.cpp
 @@ -714,7 +714,8 @@ void KvPool::rebuild_free_heap_locked() {
@@ -875,7 +875,7 @@ index 233a689..00d1a6f 100644
      const int32_t target_id =
          find_or_split_node_at_prefix_locked(prefix_tokens, images, slot.tenant_ns);
 diff --git a/src/engine/kv_pool.h b/src/engine/kv_pool.h
-index e6ce61b..44caf66 100644
+index e6ce61b1..44caf66d 100644
 --- a/src/engine/kv_pool.h
 +++ b/src/engine/kv_pool.h
 @@ -70,6 +70,7 @@ struct KvEvictedCheckpoint {
@@ -930,7 +930,7 @@ index e6ce61b..44caf66 100644
      void clear_prompt_end_pin_locked(int32_t ckpt_slot) noexcept;
      int32_t split_node_locked(int32_t node_id, int32_t split_pages);
 diff --git a/src/engine/kv_pool_tier.cpp b/src/engine/kv_pool_tier.cpp
-index b391316..fad1322 100644
+index b391316a..fad13222 100644
 --- a/src/engine/kv_pool_tier.cpp
 +++ b/src/engine/kv_pool_tier.cpp
 @@ -264,7 +264,7 @@ std::vector<KvCachedBranch> KvPool::recent_unparked_branches(int min_tokens,
@@ -943,7 +943,7 @@ index b391316..fad1322 100644
              const auto [matched_pages, tier_id] =
                  match_tier_prefix_locked(ckpt.tokens, ckpt.images, ckpt.tenant_ns, need_pages);
 diff --git a/src/engine/kv_pool_vmm.cpp b/src/engine/kv_pool_vmm.cpp
-index 9791391..de4197b 100644
+index 97913918..de4197b1 100644
 --- a/src/engine/kv_pool_vmm.cpp
 +++ b/src/engine/kv_pool_vmm.cpp
 @@ -280,7 +280,8 @@ void KvPool::verify_nodes_locked() const {
@@ -957,7 +957,7 @@ index 9791391..de4197b 100644
                            expected_pages,
                        "KvPool::verify_invariants: seal checkpoint page count mismatch");
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index e8c0289..29d15ae 100644
+index e8c02894..29d15aea 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
 @@ -733,6 +733,8 @@ void Loop::try_admit_waiting() {
@@ -1097,7 +1097,7 @@ index e8c0289..29d15ae 100644
      for (const auto& a : active_) {
          if (!a->is_prefilling) ++decode_slots;
 diff --git a/src/engine/loop_tier.cpp b/src/engine/loop_tier.cpp
-index 6aa7aaf..2a89d0d 100644
+index 6aa7aafc..2a89d0d6 100644
 --- a/src/engine/loop_tier.cpp
 +++ b/src/engine/loop_tier.cpp
 @@ -129,6 +129,7 @@ bool Loop::park_snapshot_to_tier(tier::Entry entry, std::span<const int32_t> pag
@@ -1108,8 +1108,38 @@ index 6aa7aaf..2a89d0d 100644
      if (store_ == nullptr || cfg_.cache_isolation == tier::CacheIsolation::off) return;
      if (evicted.checkpoint_slot < 0 || evicted.matched_tokens < cfg_.min_park_tokens) return;
      if (evicted.page_ids.empty() || evicted.tokens.empty()) return;
+diff --git a/src/gpu/device.cpp b/src/gpu/device.cpp
+index a9a5bcb7..b641d20a 100644
+--- a/src/gpu/device.cpp
++++ b/src/gpu/device.cpp
+@@ -63,6 +63,9 @@ Facts read(int device_index) {
+                          static_cast<std::size_t>(bus_width_bits) / 8ULL) /
+                         1000000ULL;
+     }
++    if (f.cc() == 87 && prop.integrated != 0 && bus_width_bits >= 256 && f.mem_bw_gbps < 150) {
++        f.mem_bw_gbps = 205;
++    }
+ 
+     f.l2_bytes = prop.l2CacheSize > 0 ? static_cast<std::size_t>(prop.l2CacheSize) : 0;
+     f.persisting_l2_max_bytes = prop.persistingL2CacheMaxSize > 0
+diff --git a/src/gpu/profile.cpp b/src/gpu/profile.cpp
+index 443b6f70..9ee069ad 100644
+--- a/src/gpu/profile.cpp
++++ b/src/gpu/profile.cpp
+@@ -339,8 +339,9 @@ void compute_facts_flags(Facts& facts, const FactsFlagInput& in) noexcept {
+     facts.has_pdl = (cc >= 90);
+     facts.has_l2_hints_compiled = in.has_l2_hints_compiled;
+     facts.has_l2_evict_first = (cc >= 80) &&
+-                               (in.cuda_runtime_version >= k_l2_hints_min_runtime) &&
+-                               (in.cuda_driver_version >= k_l2_hints_min_runtime);
++                               (!in.has_l2_hints_compiled ||
++                                (in.cuda_runtime_version >= k_l2_hints_min_runtime &&
++                                 in.cuda_driver_version >= k_l2_hints_min_runtime));
+     const int max_cluster =
+         (cc >= 90 && in.has_cluster_attr) ? std::max(1, in.max_potential_cluster_size) : 1;
+     facts.max_cluster_size = max_cluster;
 diff --git a/src/kernels/common/s8tc_moe_layout.h b/src/kernels/common/s8tc_moe_layout.h
-index 456a66e..b6f8bdc 100644
+index 456a66e8..b6f8bdc4 100644
 --- a/src/kernels/common/s8tc_moe_layout.h
 +++ b/src/kernels/common/s8tc_moe_layout.h
 @@ -163,6 +163,13 @@ SEPPIA_S8TC_HD uint32_t s8tc_load_u32(const void* ptr) noexcept {
@@ -1137,7 +1167,7 @@ index 456a66e..b6f8bdc 100644
          const int grp = sub >> 1;
          const int shift = (sub & 1) * 4;
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
-index 33ababc..330562a 100644
+index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
 +++ b/src/kernels/moe/decode_formats.cuh
 @@ -729,9 +729,10 @@ __device__ __forceinline__ void decode_s8tc_row_chunk32(const uint8_t* codes, in
@@ -1154,7 +1184,7 @@ index 33ababc..330562a 100644
              unpack4(hi, out_bf16x2 + 8 + 2 * gth);
          }
 diff --git a/src/kernels/moe/s8tc_device.cuh b/src/kernels/moe/s8tc_device.cuh
-index 1e41820..558c51f 100644
+index 1e418205..558c51f1 100644
 --- a/src/kernels/moe/s8tc_device.cuh
 +++ b/src/kernels/moe/s8tc_device.cuh
 @@ -330,10 +330,10 @@ __device__ __forceinline__ void s8tc_mma_sub_q4_iq4(
@@ -1173,7 +1203,7 @@ index 1e41820..558c51f 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00..614d325 100644
+index c5aea00f..614d325f 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
 @@ -2,6 +2,7 @@
@@ -1218,7 +1248,7 @@ index c5aea00..614d325 100644
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef..80bf7e8 100644
+index 67335ef7..80bf7e84 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -1388,7 +1418,7 @@ index 67335ef..80bf7e8 100644
              launch_up_s8tc_persistent_fmt<k_f, true, false>(
                  s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
 diff --git a/src/kernels/moe/wgemm_q8_formats.cuh b/src/kernels/moe/wgemm_q8_formats.cuh
-index 1462abb..683ef13 100644
+index 1462abbc..683ef131 100644
 --- a/src/kernels/moe/wgemm_q8_formats.cuh
 +++ b/src/kernels/moe/wgemm_q8_formats.cuh
 @@ -367,10 +367,10 @@ __device__ __forceinline__ void decode_w_half_q8(const unsigned char* ws, int wa
@@ -1406,8 +1436,52 @@ index 1462abb..683ef13 100644
              } else {
                  b0[0] = w0 & 0x0F0F0F0Fu;
                  b1[0] = (w0 >> 4) & 0x0F0F0F0Fu;
+diff --git a/src/models/common/dflash2.h b/src/models/common/dflash2.h
+index 3fc4afcc..e81bba15 100644
+--- a/src/models/common/dflash2.h
++++ b/src/models/common/dflash2.h
+@@ -228,7 +228,7 @@ class DFlash2 final : public draft::Drafter {
+     draft::Proposal override_proposal(std::span<const int32_t> tokens, Stream stream);
+     void set_sampling(int32_t top_k, float top_p) noexcept override;
+     bool supports_tree_mode() const noexcept override {
+-        return cfg_.block_size >= 4 && cfg_.selector_rank > 0 &&
++        return allow_tree_mode_ && cfg_.block_size >= 4 && cfg_.selector_rank > 0 &&
+                cfg_.selector_top_k <= k_max_top_k;
+     }
+     void set_tree_config(const draft::TreeConfig& cfg) noexcept override;
+@@ -301,6 +301,7 @@ class DFlash2 final : public draft::Drafter {
+     float min_confidence_ = 0.0f;
+     float step_cost_ratio_ = 0.0f;
+     float c0_ratio_ = 0.0f;
++    bool allow_tree_mode_ = true;
+     int ring_slots_ = 0;
+     int full_ring_cap_ = 0;
+     std::vector<int> layer_ring_slots_;
+diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
+index a28379ce..d6788efa 100644
+--- a/src/models/common/dflash2/load.cpp
++++ b/src/models/common/dflash2/load.cpp
+@@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
+     paths_.l2_hints =
+         facts_.has_l2_evict_first ? gpu::L2HintMode::evict_first : gpu::L2HintMode::off;
+     paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
++    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
++    if (step_cost_ratio_ > 0.0f && low_bw) {
++        step_cost_ratio_ = 0.068f;
++        c0_ratio_ = 0.70f;
++    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
++        step_cost_ratio_ = std::max(0.0f, *v);
++    }
++    if (const auto v = env::floating("SEPPIA_DFLASH2_C0_RATIO")) {
++        c0_ratio_ = std::clamp(*v, 0.0f, 1.0f);
++    }
++    allow_tree_mode_ = env::flag("SEPPIA_DFLASH2_TREE").value_or(!low_bw);
+     const std::filesystem::path ckpt_path = resolve_dflash2_path(settings, model_path);
+     cfg_ = load_config(ckpt_path);
+     const std::size_t free_above_floor = vram::usable_bytes_above_floor(-1, vram_reserve_bytes_);
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index e146f70..9567116 100644
+index e146f702..95671160 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
 @@ -46,7 +46,7 @@ enum class ArchFamily : uint8_t {
@@ -1439,7 +1513,7 @@ index e146f70..9567116 100644
                                 std::span<const int32_t> /*src_pages*/) {}
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a4..c4743c1 100644
+index fa6e6a45..1007af2d 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1461,44 +1535,42 @@ index fa6e6a4..c4743c1 100644
          if (state_->ple_dev_raw[0].data() == nullptr) return;
          state_->ple_prefetch.drain();
          state_->ple_active_slot = 0;
-@@ -124,6 +127,48 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+@@ -124,6 +127,46 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
      };
  
      const bool has_sparse_qsa = wants_sparse_qsa(state_->max_ctx);
 +    if (direct && warm_direct && has_fast_head && weights_->spill_moe == nullptr &&
 +        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers) {
++        constexpr StepHeadKind hk = StepHeadKind::pruned_argmax;
 +        const uint8_t solo_flags = current_step_flags(true, false, false);
-+        for (StepHeadKind hk : {StepHeadKind::pruned_argmax, StepHeadKind::pruned_topk}) {
-+            for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
-+                if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1, st})) {
-+                    return;
-+                }
++        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++            if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1, st})) {
++                return;
 +            }
-+            if (drafter_ != nullptr && state_->gdn_stash_max_rows >= k_max_decode_m) {
-+                const uint8_t flags = current_step_flags(true, false, false);
-+                const bool tree_verify = drafter_->supports_tree_mode() &&
-+                                         !weights_->embed_on_host &&
-+                                         static_cast<bool>(state_->ple_copy_stream);
-+                if (tree_verify) {
-+                    for (const int solo_m : {k_evict_tree_m, k_max_decode_m}) {
-+                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
-+                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
-+                                                       StepKind::solo_verify_only, flags, 1,
-+                                                       st})) {
-+                                return;
-+                            }
-+                        }
++        }
++        if (drafter_ != nullptr && state_->gdn_stash_max_rows >= k_max_decode_m) {
++            const uint8_t flags = current_step_flags(true, false, false);
++            const bool tree_verify = drafter_->supports_tree_mode() &&
++                                     !weights_->embed_on_host &&
++                                     static_cast<bool>(state_->ple_copy_stream);
++            if (tree_verify) {
++                for (const int solo_m : {k_evict_tree_m, k_max_decode_m}) {
++                    const uint8_t mega_flags =
++                        current_step_flags(true, false, can_overlap_draft_ctx_proj(solo_m));
++                    if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
++                                               StepKind::solo_drafter_mega, mega_flags, 1})) {
++                        return;
 +                    }
-+                } else {
-+                    const int max_linear_m =
-+                        std::clamp(drafter_->max_tokens() + 1, 2, k_max_decode_m);
-+                    for (int solo_m = 2; solo_m <= max_linear_m; ++solo_m) {
-+                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
-+                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
-+                                                       StepKind::solo_verify_only, flags, 1,
-+                                                       st})) {
-+                                return;
-+                            }
++                }
++            } else {
++                const int max_linear_m =
++                    std::clamp(drafter_->max_tokens() + 1, 2, k_max_decode_m);
++                for (int solo_m = 2; solo_m <= max_linear_m; ++solo_m) {
++                    if (can_overlap_draft_ctx_proj(solo_m)) continue;
++                    for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                        if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
++                                                   StepKind::solo_verify_only, flags, 1, st})) {
++                            return;
 +                        }
 +                    }
 +                }
@@ -1510,7 +1582,7 @@ index fa6e6a4..c4743c1 100644
      for (const bool sparse_qsa : {false, true}) {
          if (sparse_qsa && !has_sparse_qsa) continue;
          if (has_fast_head) {
-@@ -251,6 +296,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -251,6 +294,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
@@ -1526,7 +1598,7 @@ index fa6e6a4..c4743c1 100644
          if (state_->pending_gdn.solo_active || state_->pending_gdn.batch_active) {
              flush_pending_gdn_if_needed(stream);
          }
-@@ -277,7 +331,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -277,7 +329,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
  
          const std::array<int32_t, 1> tok_arr{slot0.token_id};
          stage_embed_if_host(tok_arr);
@@ -1535,7 +1607,7 @@ index fa6e6a4..c4743c1 100644
              SEPPIA_CHECK(1 <= state_->ple_max_stage_tokens,
                           "qwen4::step_batch: PLE staging capacity < 1");
              state_->ple_prefetch.drain();
-@@ -286,11 +340,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -286,11 +338,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->ple_active_slot = 0;
          }
  
@@ -1547,7 +1619,7 @@ index fa6e6a4..c4743c1 100644
          const bool supports_s8tc_q6k =
              kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1);
          const SamplerGraphKey sk = state_->batch_sampler.select_graph_key(
-@@ -309,7 +358,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -309,7 +356,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
                                 !effective_req.allow_graph ? "disabled by request"
                                                            : "PLE staging buffer unavailable");
          }
@@ -1556,7 +1628,7 @@ index fa6e6a4..c4743c1 100644
              SEPPIA_CHECK(state_->ple_active_slot == 0,
                           "qwen4::step_batch: graphed staged PLE requires ple_active_slot == 0");
          }
-@@ -317,7 +366,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -317,7 +364,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->batch_sampler.stage_request(effective_req, stream);
          }
  
@@ -1570,7 +1642,7 @@ index fa6e6a4..c4743c1 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c..5e889f9 100644
+index 4f9331c9..5e889f95 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -1310,6 +1310,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
@@ -1738,7 +1810,7 @@ index 4f9331c..5e889f9 100644
  }
  
 diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
-index dc33993..c62ba59 100644
+index dc33993a..c62ba59f 100644
 --- a/src/models/qwen4/internal.h
 +++ b/src/models/qwen4/internal.h
 @@ -99,6 +99,12 @@ enum class StepKind : uint8_t {
@@ -1792,7 +1864,7 @@ index dc33993..c62ba59 100644
      void commit_solo_non_gdn_deferred(int keep_tokens, int round_pos, bool compact_tree,
                                        bool need_dflash_taps, Stream s);
 diff --git a/src/models/qwen4/qwen4.cpp b/src/models/qwen4/qwen4.cpp
-index 7dd2ff2..d5aee7d 100644
+index 7dd2ff21..d5aee7da 100644
 --- a/src/models/qwen4/qwen4.cpp
 +++ b/src/models/qwen4/qwen4.cpp
 @@ -30,6 +30,7 @@ namespace seppia::models::qwen4 {
@@ -1842,18 +1914,28 @@ index 7dd2ff2..d5aee7d 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce..b86a3c9 100644
+index e18cfce6..967c5c6e 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
-@@ -997,9 +997,17 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -2,6 +2,7 @@
+ 
+ #include "core/check.h"
+ #include "core/cuda_check.h"
++#include "core/os.h"
+ #include "core/perf.h"
+ #include "kernels/attn/gqa_qsa.h"
+ #include "kernels/common/tree_spec.h"
+@@ -997,9 +998,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
              const std::span<const int32_t> tok_span(batch_tokens.data(),
                                                      static_cast<std::size_t>(exec_rows));
              stage_embed_if_host(tok_span);
 -            if (state_->has_ple && !ple_uva) {
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
++            static const bool batch_ple_graph =
++                env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
 +            const bool split_ple =
-+                state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
++                batch_ple_graph && state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
 +                graphs_enabled_ && !overlap_ctx_proj && exec_rows <= k_max_step_rows;
 +            if (state_->has_ple && !ple_uva && !split_ple) {
@@ -1864,7 +1946,7 @@ index e18cfce..b86a3c9 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1032,14 +1040,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1043,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -1886,7 +1968,7 @@ index e18cfce..b86a3c9 100644
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
 diff --git a/src/models/qwen4/state.cpp b/src/models/qwen4/state.cpp
-index 0d121dc..39001fe 100644
+index 0d121dcb..39001fe3 100644
 --- a/src/models/qwen4/state.cpp
 +++ b/src/models/qwen4/state.cpp
 @@ -5,6 +5,7 @@
@@ -1971,7 +2053,7 @@ index 0d121dc..39001fe 100644
      const int dst = resolve_phys_slot(*state_, dst_ref);
      const int src = resolve_phys_slot(*state_, src_ref);
 diff --git a/src/nn/linear.cpp b/src/nn/linear.cpp
-index 9f89db8..853242a 100644
+index 9f89db88..853242aa 100644
 --- a/src/nn/linear.cpp
 +++ b/src/nn/linear.cpp
 @@ -3,6 +3,7 @@
@@ -1994,8 +2076,21 @@ index 9f89db8..853242a 100644
      if (facts.cc_major >= 8 && step >= 128 && can_w8a8_linear(*mw)) return LinearPath::w8a8;
      return LinearPath::bf16_dequant;
  }
+diff --git a/tests/cpu/gpu/profile.cpp b/tests/cpu/gpu/profile.cpp
+index 8cb9d951..d3223f60 100644
+--- a/tests/cpu/gpu/profile.cpp
++++ b/tests/cpu/gpu/profile.cpp
+@@ -394,7 +394,7 @@ int main() {
+                         const int cc = maj * 10 + min;
+                         SEPPIA_TEST_EQ(cf.has_fp8, cc >= 89);
+                         SEPPIA_TEST_EQ(cf.has_pdl, cc >= 90);
+-                        const bool expect_l2 = (cc >= 80 && rt >= 12040 && drv >= 12040);
++                        const bool expect_l2 = (cc >= 80 && (!compiled || (rt >= 12040 && drv >= 12040)));
+                         SEPPIA_TEST_EQ(cf.has_l2_evict_first, expect_l2);
+                         if (!expect_l2) {
+                             SEPPIA_TEST_CHECK(l2_hints_off_reason(cf) != "disabled by profile");
 diff --git a/tests/cpu/models/kv_pool.cpp b/tests/cpu/models/kv_pool.cpp
-index dc1a042..43603c6 100644
+index dc1a042e..43603c68 100644
 --- a/tests/cpu/models/kv_pool.cpp
 +++ b/tests/cpu/models/kv_pool.cpp
 @@ -1279,6 +1279,76 @@ void test_checkpoint_ancestry_ladder_and_evict_queue_skip() {
@@ -2085,7 +2180,7 @@ index dc1a042..43603c6 100644
          test_checkpoint_ancestry_ladder_and_evict_queue_skip();
      });
 diff --git a/tests/cpu/models/muse_glimmer.cpp b/tests/cpu/models/muse_glimmer.cpp
-index e4fddee..29ebe09 100644
+index e4fddee7..29ebe09a 100644
 --- a/tests/cpu/models/muse_glimmer.cpp
 +++ b/tests/cpu/models/muse_glimmer.cpp
 @@ -638,7 +638,7 @@ void test_verbatim_chat_template_and_prompt_metadata() {
@@ -2098,7 +2193,7 @@ index e4fddee..29ebe09 100644
      const Json tool_msgs = Json::array({
          {{"role", "user"}, {"content", "Check weather in Rome"}},
 diff --git a/tests/cpu/weights/policy.cpp b/tests/cpu/weights/policy.cpp
-index 0ab6818..6aea15a 100644
+index 0ab68188..6aea15a3 100644
 --- a/tests/cpu/weights/policy.cpp
 +++ b/tests/cpu/weights/policy.cpp
 @@ -647,9 +647,13 @@ int main() {
