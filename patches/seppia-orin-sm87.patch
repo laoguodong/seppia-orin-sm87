@@ -1167,7 +1167,7 @@ index 456a66e8..b6f8bdc4 100644
          const int grp = sub >> 1;
          const int shift = (sub & 1) * 4;
 diff --git a/src/kernels/dense/s8tc.cu b/src/kernels/dense/s8tc.cu
-index de0a8a7f..d85e55bf 100644
+index de0a8a7f..f3f7d021 100644
 --- a/src/kernels/dense/s8tc.cu
 +++ b/src/kernels/dense/s8tc.cu
 @@ -479,9 +479,25 @@ void launch_s8tc_gemv_bt(const weights::Dense& w, int m, const int32_t* q8_qs, c
@@ -1199,10 +1199,71 @@ index de0a8a7f..d85e55bf 100644
                      return;
                  }
              }
+@@ -497,17 +513,48 @@ void launch_s8tc_gemv_bt(const weights::Dense& w, int m, const int32_t* q8_qs, c
+     }
+ }
+ 
++int pick_wave_balanced_split_k(int n_tiles, int n_blks, int max_sk, int eff_sms) noexcept {
++    if (max_sk < 2 || n_tiles <= 0 || n_blks < 64) return 1;
++    if (n_tiles == eff_sms && n_blks >= 128) return 1;
++    if ((n_tiles % eff_sms) == 0) return 1;
++    const int waves1 = (n_tiles + eff_sms - 1) / eff_sms;
++    if (n_tiles * 100 >= waves1 * eff_sms * 88) return 1;
++    int best_sk = 1;
++    int best_score = (n_tiles * 1000) / (waves1 * eff_sms);
++    for (int cand : {2, 4}) {
++        if (cand > max_sk || n_blks < cand * 16) continue;
++        const int ctas = n_tiles * cand;
++        if (ctas > eff_sms * 8) continue;
++        const int waves = (ctas + eff_sms - 1) / eff_sms;
++        int score = (ctas * 1000) / (waves * eff_sms);
++        if (ctas >= eff_sms * 3 && n_blks >= cand * 24) score += 60;
++        if ((n_blks % cand) == 0) score += 20;
++        if (score > best_score) {
++            best_score = score;
++            best_sk = cand;
++        }
++    }
++    return best_sk;
++}
++
+ int compute_s8tc_split_k(int n_tiles, int n_blks, int m, int eff_sms,
+                          bool has_split_scratch) noexcept {
+     const bool partial_wave = (n_tiles < eff_sms) && (n_tiles * 2 > eff_sms);
+-    if (m <= 0 || m > 32 || n_tiles <= 0 || n_tiles >= eff_sms || !has_split_scratch ||
+-        n_tiles > k_q8_done_max_tiles || n_blks < 32) {
++    const bool allow_wave_sk = (eff_sms <= 32) && (m > 1) && (n_tiles >= eff_sms) &&
++                               (n_tiles < 3 * eff_sms);
++    const int min_blks = allow_wave_sk ? 64 : ((eff_sms <= 32 && m == 1 && partial_wave) ? 16 : 32);
++    if (m <= 0 || m > 32 || n_tiles <= 0 || (!allow_wave_sk && n_tiles >= eff_sms) ||
++        !has_split_scratch || n_tiles > k_q8_done_max_tiles || n_blks < min_blks) {
+         return 1;
+     }
+-    const std::size_t elem_stride = static_cast<std::size_t>(32) * 16u;
++    const std::size_t elem_stride =
++        static_cast<std::size_t>(eff_sms <= 32 ? m : 32) * 16u;
+     const int max_sk_mem = static_cast<int>(
+         k_q8_partial_floats / (static_cast<std::size_t>(n_tiles) * elem_stride));
+     const int max_sk = std::min({16, n_blks / 4, max_sk_mem});
++    if (allow_wave_sk) {
++        return pick_wave_balanced_split_k(n_tiles, n_blks, max_sk, eff_sms);
++    }
+     const int target_ctas =
+         partial_wave ? (eff_sms * 4)
+                      : ((n_tiles * 8 < eff_sms) ? ((eff_sms * 5) / 2) : (eff_sms * 2));
 diff --git a/src/kernels/dense/s8tc_fused.cu b/src/kernels/dense/s8tc_fused.cu
-index dc29209e..d9d4afbd 100644
+index dc29209e..e59895dd 100644
 --- a/src/kernels/dense/s8tc_fused.cu
 +++ b/src/kernels/dense/s8tc_fused.cu
+@@ -1103,7 +1103,7 @@ void launch_s8tc_silu_q8_fmt(const uint8_t* w_bytes, int rows, int cols, int m,
+     l2::dispatch_evict(use_l2, [&](auto ev_c) {
+         constexpr l2::Evict k_ev = std::decay_t<decltype(ev_c)>::value;
+         if (m == 1) {
+-            if (use_16w) {
++            if (use_16w && eff_sms > 32) {
+                 launch_s8tc_silu_q8_one<Fmt, 1, true, k_ev, 16>(
+                     w_bytes, rows, cols, m, grid, q8_qs, q8_ds, split_partial, split_done,
+                     silu_bf16_out, tail_out, q8_qs_out, q8_ds_out, spec, use_pdl, stream);
 @@ -1220,10 +1220,11 @@ void s8tc_silu_q8_fused(const weights::Dense& w, int m, const int32_t* q8_qs, co
          k_q8_partial_floats / (static_cast<std::size_t>(k_max_batch_decode_m) * 16u));
      const int max_sk =
@@ -1217,6 +1278,38 @@ index dc29209e..d9d4afbd 100644
      SEPPIA_CHECK(static_cast<std::size_t>(n_tiles) * static_cast<std::size_t>(split_k) *
                           static_cast<std::size_t>(m) * 16u <=
                       k_q8_partial_floats,
+@@ -1256,15 +1257,25 @@ void s8tc_swiglu_q8(const weights::Dense& w_gate, const weights::Dense& w_up, in
+     const int n_blks = w_gate.cols >> 5;
+     const int eff_sms = std::max(1, sms);
+     const int max_partial_tiles = static_cast<int>(
+-        k_q8_partial_floats / (static_cast<std::size_t>(k_max_batch_decode_m) * 32u));
++        k_q8_partial_floats /
++        (static_cast<std::size_t>(eff_sms <= 32 ? m : k_max_batch_decode_m) * 32u));
+     int split_k = 1;
+     static_assert(64 <= k_q8_done_max_tiles);
+     if (row_pairs <= 64 && split_partial != nullptr && split_done != nullptr) {
+-        const int max_sk = std::min(
+-            {16, std::max(1, n_blks / 4), std::max(1, max_partial_tiles / (2 * row_pairs))});
+-        split_k = pick_s8tc_split_k(row_pairs, n_blks, max_sk, eff_sms);
+-        if (split_k == 1 && max_sk >= 2) {
+-            split_k = pick_wave_split_k(row_pairs, n_blks, max_sk, eff_sms);
++        if (eff_sms <= 32 && m == 1) {
++            const int max_sk = std::min(
++                {32, std::max(1, n_blks / 4), std::max(1, max_partial_tiles / (2 * row_pairs))});
++            split_k = pick_s8tc_split_k(row_pairs, n_blks, max_sk, eff_sms);
++            if (split_k == 1 && max_sk >= 2) {
++                split_k = std::clamp((eff_sms + row_pairs - 1) / row_pairs, 2, max_sk);
++            }
++        } else {
++            const int max_sk = std::min(
++                {16, std::max(1, n_blks / 4), std::max(1, max_partial_tiles / (2 * row_pairs))});
++            split_k = pick_s8tc_split_k(row_pairs, n_blks, max_sk, eff_sms);
++            if (split_k == 1 && max_sk >= 2) {
++                split_k = pick_wave_split_k(row_pairs, n_blks, max_sk, eff_sms);
++            }
+         }
+     }
+     if (split_k > 1) {
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
 index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
@@ -1299,7 +1392,7 @@ index c5aea00f..614d325f 100644
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef7..fd11abae 100644
+index 67335ef7..d87d9c16 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -1478,7 +1571,7 @@ index 67335ef7..fd11abae 100644
 +    static const std::optional<bool> no_fuse_override = env::flag("SEPPIA_S8TC_NO_FUSE_WL");
      const int nslots = m * shape.top_k;
      const bool wide = (nslots > k_s8tc_m1_max_slots);
-+    const bool skip_fuse_wl = wide || no_fuse_override.value_or(false);
++    const bool skip_fuse_wl = wide || no_fuse_override.value_or(policy.sms > 0 && policy.sms <= 32);
      if (wide) {
          CUDA_CHECK(pdl_launch(s8tc_build_worklist_wide_kernel, dim3(1), dim3(256), 0, stream,
                                policy.pdl, idx, nslots, shape.top_k, s.wl));
@@ -1544,6 +1637,292 @@ index 3fc4afcc..e81bba15 100644
      int ring_slots_ = 0;
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
+diff --git a/src/models/common/dflash2/kernels/q4_topk.cu b/src/models/common/dflash2/kernels/q4_topk.cu
+index 766495a5..53ca2e9d 100644
+--- a/src/models/common/dflash2/kernels/q4_topk.cu
++++ b/src/models/common/dflash2/kernels/q4_topk.cu
+@@ -3,6 +3,7 @@
+ 
+ #include "core/check.h"
+ #include "core/cuda_check.h"
++#include "core/os.h"
+ #include "kernels/common/convert.cuh"
+ #include "kernels/common/l2.cuh"
+ #include "kernels/common/mma.cuh"
+@@ -23,6 +24,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <mutex>
+ 
+ namespace seppia::dflash2::kernels {
+ namespace {
+@@ -635,6 +637,188 @@ __device__ __forceinline__ void q4_mma_block_step(uint32_t qx, uint32_t qy, uint
+     }
+ }
+ 
++template <int M>
++__device__ __forceinline__ void q4_mma_block_smem_step(
++    uint32_t qx, uint32_t qy, uint32_t d_bits,
++    const int32_t (&sm_qs)[64][M][9], const float (&sm_d)[64][M], int blk, int rg, int t, int col0,
++    int col1, float& acc0, float& acc1, float& acc2, float& acc3) {
++    const uint32_t a[4] = {
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 0) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 0) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qx >> 4) & 0x0F0F0F0Fu), 0x08080808)),
++        static_cast<uint32_t>(__vsub4(static_cast<int>((qy >> 4) & 0x0F0F0F0Fu), 0x08080808)),
++    };
++    const uint32_t b0 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][t]) : 0u;
++    const uint32_t b1 = (rg < M) ? static_cast<uint32_t>(sm_qs[blk][rg][4 + t]) : 0u;
++    int32_t d_int[4] = {0, 0, 0, 0};
++    seppia::kernels::mma_m16n8k32_s8(d_int, a, b0, b1);
++
++    const float2 dw = __half22float2(*reinterpret_cast<const __half2*>(&d_bits));
++    const float xd0 = (col0 < M) ? sm_d[blk][col0] : 0.0f;
++    const float xd1 = (col1 < M) ? sm_d[blk][col1] : 0.0f;
++    acc0 = fmaf(dw.x * xd0, static_cast<float>(d_int[0]), acc0);
++    acc1 = fmaf(dw.x * xd1, static_cast<float>(d_int[1]), acc1);
++    acc2 = fmaf(dw.y * xd0, static_cast<float>(d_int[2]), acc2);
++    acc3 = fmaf(dw.y * xd1, static_cast<float>(d_int[3]), acc3);
++}
++
++template <int M, seppia::kernels::l2::Evict Evict>
++__global__ void __launch_bounds__(128, 4)
++q4_topk_mma_smem_kernel(const Q4BlockTile* __restrict__ q4_tiles, int cols, int prefix_vocab,
++                        int top_k, const int32_t* __restrict__ q8_qs,
++                        const float* __restrict__ q8_d, float* __restrict__ stage_vals,
++                        int32_t* __restrict__ stage_ids, int q4_blocks, int total_chunks,
++                        uint32_t zero_opaque) {
++    constexpr int k_warps = 4;
++    constexpr int k_threads = k_warps * 32;
++    __shared__ int32_t sm_qs[64][M][9];
++    __shared__ float sm_d[64][M];
++    __shared__ float sm_red[2][k_warps][M][17];
++    __shared__ float sm_vals[M][k_q4_max_top_k];
++    __shared__ int32_t sm_ids[M][k_q4_max_top_k];
++    __shared__ float sm_kth_v[M];
++    __shared__ int32_t sm_kth_i[M];
++
++    const int tid = static_cast<int>(threadIdx.x);
++    const int nblocks = cols >> 5;
++    const int n_pairs = nblocks >> 1;
++    for (int i = tid; i < M * top_k; i += k_threads) {
++        const int pm = i / top_k;
++        const int pk = i - pm * top_k;
++        sm_vals[pm][pk] = -INFINITY;
++        sm_ids[pm][pk] = 0x7FFFFFFF;
++    }
++    if (tid < M) {
++        sm_kth_v[tid] = -INFINITY;
++        sm_kth_i[tid] = 0x7FFFFFFF;
++    }
++    pdl_wait_fenced(zero_opaque);
++    for (int i = tid; i < nblocks * M * 8; i += k_threads) {
++        const int blk = i / (8 * M);
++        const int rem = i - blk * (8 * M);
++        const int h4 = rem / (4 * M);
++        const int r2 = rem - h4 * (4 * M);
++        sm_qs[blk][r2 >> 2][h4 * 4 + (r2 & 3)] = pdl_ldg_dep_i32(q8_qs + i);
++    }
++    for (int i = tid; i < nblocks * M; i += k_threads) {
++        const int blk = i / M;
++        const int pm = i - blk * M;
++        sm_d[blk][pm] = pdl_ldg_dep_f32(q8_d + i);
++    }
++    __syncthreads();
++
++    const int warp = tid >> 5;
++    const int lane = tid & 31;
++    const int rg = lane >> 2;
++    const int t = lane & 3;
++    const int col0 = 2 * t;
++    const int col1 = col0 + 1;
++    const int p0 = (warp * n_pairs) >> 2;
++    const int p1 = ((warp + 1) * n_pairs) >> 2;
++    const int n_tiles = (prefix_vocab + 15) >> 4;
++    const int tile_stride = static_cast<int>(gridDim.x);
++    const uint64_t wpol = seppia::kernels::l2::policy<Evict>();
++    const int mi = tid >> 4;
++    const int ri = tid & 15;
++    const int half_w = mi & 1;
++
++    int iter = 0;
++    for (int tile_idx = static_cast<int>(blockIdx.x); tile_idx < n_tiles;
++         tile_idx += tile_stride, ++iter) {
++        const uint8_t* row_base = reinterpret_cast<const uint8_t*>(q4_tiles) +
++                                  static_cast<std::size_t>(tile_idx) *
++                                      static_cast<std::size_t>(nblocks) * k_q4_tile_bytes;
++        const auto* pairs = reinterpret_cast<const Q4BlockTile2K*>(row_base);
++        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
++        if (p0 < p1) {
++            uint4 q_cur = seppia::kernels::l2::ld_stream<Evict>(&pairs[p0].q[lane], wpol);
++            uint2 d_cur = seppia::kernels::ld_ro_weight_u32x2(&pairs[p0].d[rg]);
++#pragma unroll 4
++            for (int p = p0; p < p1; ++p) {
++                uint4 q_next{};
++                uint2 d_next{};
++                if (p + 1 < p1) {
++                    q_next = seppia::kernels::l2::ld_stream<Evict>(&pairs[p + 1].q[lane], wpol);
++                    d_next = seppia::kernels::ld_ro_weight_u32x2(&pairs[p + 1].d[rg]);
++                }
++                q4_mma_block_smem_step<M>(q_cur.x, q_cur.y, d_cur.x, sm_qs, sm_d, p * 2, rg, t,
++                                          col0, col1, acc0, acc1, acc2, acc3);
++                q4_mma_block_smem_step<M>(q_cur.z, q_cur.w, d_cur.y, sm_qs, sm_d, p * 2 + 1, rg, t,
++                                          col0, col1, acc0, acc1, acc2, acc3);
++                q_cur = q_next;
++                d_cur = d_next;
++            }
++        }
++
++        const int st = iter & 1;
++        if (col0 < M) {
++            sm_red[st][warp][col0][rg] = acc0;
++            sm_red[st][warp][col0][rg + 8] = acc2;
++        }
++        if (col1 < M) {
++            sm_red[st][warp][col1][rg] = acc1;
++            sm_red[st][warp][col1][rg + 8] = acc3;
++        }
++        __syncthreads();
++
++        const int r0 = tile_idx * 16;
++        const int row_id = r0 + ri;
++        const bool active = (mi < M) && (row_id < prefix_vocab);
++        const float sum = active ? ((sm_red[st][0][mi][ri] + sm_red[st][1][mi][ri]) +
++                                    (sm_red[st][2][mi][ri] + sm_red[st][3][mi][ri]))
++                                 : -INFINITY;
++        const bool beat =
++            active && seppia::kernels::common::topk_better(sum, row_id, sm_kth_v[mi], sm_kth_i[mi]);
++        const uint32_t hit = __ballot_sync(0xFFFFFFFFu, beat);
++        if (hit != 0u) {
++            if (active) sm_red[st][0][mi][ri] = sum;
++            __syncwarp();
++            const uint32_t m_bits = (hit >> (half_w * 16)) & 0xFFFFu;
++            if (ri == 0 && m_bits != 0u) {
++                uint32_t bits = m_bits;
++                while (bits != 0u) {
++                    const int k_idx = __ffs(static_cast<int>(bits)) - 1;
++                    bits &= (bits - 1u);
++                    seppia::kernels::common::insert_topk_smem(sm_vals[mi], sm_ids[mi], top_k,
++                                                              sm_red[st][0][mi][k_idx], r0 + k_idx);
++                }
++                sm_kth_v[mi] = sm_vals[mi][top_k - 1];
++                sm_kth_i[mi] = sm_ids[mi][top_k - 1];
++            }
++        }
++    }
++
++    __syncthreads();
++    pdl_launch_dependents();
++
++    const int active_blocks = static_cast<int>(gridDim.x);
++    for (int i = tid; i < M * top_k; i += k_threads) {
++        const int pm = i / top_k;
++        const int pk = i - pm * top_k;
++        const std::size_t off =
++            (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
++             static_cast<std::size_t>(blockIdx.x)) *
++                static_cast<std::size_t>(top_k) +
++            static_cast<std::size_t>(pk);
++        stage_vals[off] = sm_vals[pm][pk];
++        stage_ids[off] = sm_ids[pm][pk];
++    }
++    for (int pad_chunk = active_blocks + static_cast<int>(blockIdx.x); pad_chunk < q4_blocks;
++         pad_chunk += active_blocks) {
++        for (int i = tid; i < M * top_k; i += k_threads) {
++            const int pm = i / top_k;
++            const int pk = i - pm * top_k;
++            const std::size_t off =
++                (static_cast<std::size_t>(pm) * static_cast<std::size_t>(total_chunks) +
++                 static_cast<std::size_t>(pad_chunk)) *
++                    static_cast<std::size_t>(top_k) +
++                static_cast<std::size_t>(pk);
++            stage_vals[off] = -INFINITY;
++            stage_ids[off] = 0x7FFFFFFF;
++        }
++    }
++}
++
+ template <int MB, seppia::kernels::l2::Evict Evict>
+ #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ < 13
+ __global__ void __launch_bounds__(256, MB >= 4 ? 1 : 2)
+@@ -991,6 +1175,51 @@ int pick_q4_wave_blocks(int prefix_vocab, int q4_blocks, int warps) noexcept {
+     return (max_useful / sms) * sms;
+ }
+ 
++template <int M>
++void launch_q4_topk_smem_m(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int top_k,
++                           const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
++                           int32_t* stage_ids, int q4_blocks, int total_chunks, bool use_l2,
++                           Stream stream) {
++    const int active_blocks = pick_q4_wave_blocks(prefix_vocab, q4_blocks, 1);
++    if (use_l2) {
++        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::first>,
++                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
++                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
++                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
++    } else {
++        CUDA_CHECK(pdl_launch(q4_topk_mma_smem_kernel<M, seppia::kernels::l2::Evict::none>,
++                              dim3(static_cast<unsigned>(active_blocks)), dim3(128), 0, stream,
++                              pdl_device_enabled(), q4_tiles, k, prefix_vocab, top_k, q8_qs_ws,
++                              q8_d_ws, stage_vals, stage_ids, q4_blocks, total_chunks, 0u));
++    }
++}
++
++template <int MM>
++void prewarm_q4_smem_m() noexcept {
++    (void)cudaFuncSetAttribute(
++        reinterpret_cast<const void*>(
++            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::first>),
++        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
++    (void)cudaFuncSetAttribute(
++        reinterpret_cast<const void*>(
++            q4_topk_mma_smem_kernel<MM, seppia::kernels::l2::Evict::none>),
++        cudaFuncAttributePreferredSharedMemoryCarveout, 100);
++}
++
++void prewarm_q4_smem_attributes() {
++    static std::once_flag once;
++    std::call_once(once, [] {
++        prewarm_q4_smem_m<2>();
++        prewarm_q4_smem_m<3>();
++        prewarm_q4_smem_m<4>();
++        prewarm_q4_smem_m<5>();
++        prewarm_q4_smem_m<6>();
++        prewarm_q4_smem_m<7>();
++        prewarm_q4_smem_m<8>();
++        (void)cudaGetLastError();
++    });
++}
++
+ template <int MB>
+ void launch_q4_topk_ksplit(const Q4BlockTile* q4_tiles, int k, int prefix_vocab, int m, int top_k,
+                            const int32_t* q8_qs_ws, const float* q8_d_ws, float* stage_vals,
+@@ -1111,7 +1340,23 @@ void q4_lm_head_topk(const __nv_bfloat16* x, int m, int k, const void* q4_tiles,
+         const dim3 qgrid(static_cast<unsigned>((chunk * nblocks + 3) / 4));
+         CUDA_CHECK(pdl_launch(quantize_x_q8_1_dflash2_kernel<true>, qgrid, dim3(128), 0, stream,
+                               pdl, x_p, chunk, k, nblocks, qs_p, d_p, 0u));
+-        if (chunk <= 8) {
++        static const bool use_q4_smem = env::flag("SEPPIA_DFLASH2_Q4_SMEM").value_or(true);
++        if (use_q4_smem && chunk >= 2 && chunk <= 8 && nblocks <= 64 && (nblocks & 1) == 0) {
++            cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
++            if (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess &&
++                cap_status == cudaStreamCaptureStatusNone) {
++                prewarm_q4_smem_attributes();
++            }
++            switch (chunk) {
++                case 2: launch_q4_topk_smem_m<2>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 3: launch_q4_topk_smem_m<3>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 4: launch_q4_topk_smem_m<4>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 5: launch_q4_topk_smem_m<5>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 6: launch_q4_topk_smem_m<6>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 7: launch_q4_topk_smem_m<7>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++                case 8: launch_q4_topk_smem_m<8>(tiles, k, prefix_vocab, top_k, qs_p, d_p, sv_p, si_p, q4_blocks, total_chunks, use_l2, stream); break;
++            }
++        } else if (chunk <= 8) {
+             launch_q4_topk_ksplit<1>(tiles, k, prefix_vocab, chunk, top_k, qs_p, d_p, sv_p, si_p,
+                                      q4_blocks, total_chunks, use_l2, stream);
+         } else if (chunk <= 16) {
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
 index a28379ce..04973fe1 100644
 --- a/src/models/common/dflash2/load.cpp
