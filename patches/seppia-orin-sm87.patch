@@ -1299,7 +1299,7 @@ index c5aea00f..614d325f 100644
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef7..80bf7e84 100644
+index 67335ef7..d87d9c16 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -1311,7 +1311,25 @@ index 67335ef7..80bf7e84 100644
  #include "kernels/moe/s8tc_device.cuh"
  
  #include <algorithm>
-@@ -344,8 +346,35 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
+@@ -277,6 +279,17 @@ __device__ __forceinline__ void build_s8tc_wl_warp0_fused(
+     }
+ }
+ 
++__global__ void __launch_bounds__(32)
++s8tc_build_worklist_kernel(const int32_t* __restrict__ idx, int nslots, int top_k,
++                           S8tcWorklist* __restrict__ wl) {
++    __shared__ int s_uexp[k_s8tc_m1_max_slots];
++    __shared__ uint64_t s_umask[k_s8tc_m1_max_slots];
++    __shared__ int s_nuniq;
++    pdl_wait();
++    build_s8tc_worklist_warp0(idx, nslots, top_k, s_uexp, s_umask, &s_nuniq, wl, nullptr);
++    pdl_trigger();
++}
++
+ __global__ void __launch_bounds__(256)
+ s8tc_build_worklist_wide_kernel(const int32_t* __restrict__ idx, int nslots, int top_k,
+                                 S8tcWorklist* __restrict__ wl) {
+@@ -344,8 +357,35 @@ __device__ __forceinline__ void moe_up_run_sb(const uint8_t* __restrict__ w_stri
      }
  }
  
@@ -1348,7 +1366,7 @@ index 67335ef7..80bf7e84 100644
  #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
  __global__ void __launch_bounds__(KWarps * 128, (KWarps == 4) ? 1 : ((MaxBT == 2) ? 2 : 3))
  #else
-@@ -484,7 +513,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+@@ -484,7 +524,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
              acc[bt][3] = 0.0f;
          }
          if (warp_valid) {
@@ -1366,7 +1384,7 @@ index 67335ef7..80bf7e84 100644
                  if (has_bt1) {
                      moe_up_run_sb<k_fmt, 2, false, E>(w_strip, x_qs, x_ds, s_tok, m_chunk, n_x_blks,
                                                        sb_begin, sb_end, lane, gid, gth, acc);
-@@ -574,9 +612,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
+@@ -574,9 +623,16 @@ moe_up_s8tc_persistent_kernel(S8tcWorklist* __restrict__ wl, const int32_t* __re
                              b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
                      }
                      int sum_q = q;
@@ -1385,7 +1403,7 @@ index 67335ef7..80bf7e84 100644
                      }
                      if (lane == 0) {
                          inter_ds[pos_blk] = make_float2(d, d * static_cast<float>(sum_q));
-@@ -904,7 +949,8 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
+@@ -904,7 +960,8 @@ void launch_prep_up(const uint16_t* x_bf16, const int32_t* idx, int m, int hidde
      }
  }
  
@@ -1395,7 +1413,7 @@ index 67335ef7..80bf7e84 100644
  void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, const uint32_t* x_qs,
                                    const float2* x_ds, int m, const uint8_t* w, bool split,
                                    bool softcap, bool evict_first, bool enable_pdl,
-@@ -922,7 +968,7 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
+@@ -922,7 +979,7 @@ void launch_up_s8tc_persistent_bt(const S8tcScratch& s, const int32_t* idx, cons
                  std::decay_t<decltype(evict_c)>::value ? l2::Evict::first : l2::Evict::none;
              constexpr auto k_fn =
                  moe_up_s8tc_persistent_kernel<k_fmt, k_sp, k_sc, k_emit_q8, k_fuse_wl, MaxBT,
@@ -1404,7 +1422,7 @@ index 67335ef7..80bf7e84 100644
              CUDA_CHECK(pdl_launch(k_fn, grid, dim3(KWarps * 128), 0, stream, enable_pdl, s.wl, idx,
                                    nslots, shape.top_k, x_qs, x_ds, w, shape.hidden, shape.inter,
                                    out_bf16, s.inter_qs, s.inter_ds, delta_gu, shape.swiglu_limit));
-@@ -985,6 +1031,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
+@@ -985,6 +1042,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
                                                         out_bf16, delta_gu, stream);
  }
  
@@ -1439,7 +1457,7 @@ index 67335ef7..80bf7e84 100644
  }  // namespace
  
  namespace detail {
-@@ -998,7 +1072,14 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+@@ -998,21 +1083,44 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
      if (!has_x_q8) {
          launch_prep_up(x_bf16, idx, m, shape.hidden, shape.top_k, s, policy.pdl, stream);
          dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
@@ -1455,19 +1473,37 @@ index 67335ef7..80bf7e84 100644
                  s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
                  policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
          });
-@@ -1012,6 +1093,12 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+         return;
+     }
++    static const std::optional<bool> no_fuse_override = env::flag("SEPPIA_S8TC_NO_FUSE_WL");
+     const int nslots = m * shape.top_k;
+     const bool wide = (nslots > k_s8tc_m1_max_slots);
++    const bool skip_fuse_wl = wide || no_fuse_override.value_or(policy.sms > 0 && policy.sms <= 32);
+     if (wide) {
+         CUDA_CHECK(pdl_launch(s8tc_build_worklist_wide_kernel, dim3(1), dim3(256), 0, stream,
+                               policy.pdl, idx, nslots, shape.top_k, s.wl));
++    } else if (skip_fuse_wl) {
++        CUDA_CHECK(pdl_launch(s8tc_build_worklist_kernel, dim3(1), dim3(32), 0, stream,
++                              policy.pdl, idx, nslots, shape.top_k, s.wl));
      }
      dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
          constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
+-        if (wide) {
 +        if constexpr (k_f == ExpertFormat::iq4_xs) {
-+            if (try_launch_orin_iq4_up<true>(s, idx, x_qs, x_ds, m, w13, split, policy, shape,
-+                                             delta_gu, stream)) {
++            if (skip_fuse_wl) {
++                if (try_launch_orin_iq4_up<false>(s, nullptr, x_qs, x_ds, m, w13, split, policy,
++                                                  shape, delta_gu, stream)) {
++                    return;
++                }
++            } else if (try_launch_orin_iq4_up<true>(s, idx, x_qs, x_ds, m, w13, split, policy,
++                                                    shape, delta_gu, stream)) {
 +                return;
 +            }
 +        }
-         if (wide) {
++        if (skip_fuse_wl) {
              launch_up_s8tc_persistent_fmt<k_f, true, false>(
                  s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
+                 policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
 diff --git a/src/kernels/moe/wgemm_q8_formats.cuh b/src/kernels/moe/wgemm_q8_formats.cuh
 index 1462abbc..683ef131 100644
 --- a/src/kernels/moe/wgemm_q8_formats.cuh
@@ -1632,7 +1668,7 @@ index 0f0d29f0..0fdb56de 100644
          out.append(short_format_name(plan.drafter_format, false));
          out.append(" · T<=");
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..59451d0c 100644
+index fa6e6a45..4be4b9f6 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1720,7 +1756,7 @@ index fa6e6a45..59451d0c 100644
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
-+        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
++        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
 +        BatchRequest effective_req = req;
 +        effective_req.bucket_slots = 1;
 +        effective_req.verify_bucket_rows = 0;
@@ -2063,7 +2099,7 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..a8516e18 100644
+index e18cfce6..44f55365 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,7 @@
@@ -2079,7 +2115,7 @@ index e18cfce6..a8516e18 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
++    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
 +    const bool use_split_ple = step_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2109,7 +2145,7 @@ index e18cfce6..a8516e18 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
++    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
 +    const bool use_split_ple = greedy_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2141,7 +2177,7 @@ index e18cfce6..a8516e18 100644
                      stage_embed_if_host(tok_arr);
 -                    if (state_->has_ple && !ple_uva) {
 +                    static const bool single_ple_graph =
-+                        env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
++                        env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
 +                    const bool single_split_ple =
 +                        single_ple_graph && state_->has_ple && !ple_uva &&
 +                        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers &&
@@ -2175,7 +2211,7 @@ index e18cfce6..a8516e18 100644
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
 +            static const bool batch_ple_graph =
-+                env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(false);
++                env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
 +            const bool split_ple =
 +                batch_ple_graph && state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
