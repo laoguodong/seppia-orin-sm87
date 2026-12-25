@@ -1166,6 +1166,61 @@ index 456a66e8..b6f8bdc4 100644
      } else {
          const int grp = sub >> 1;
          const int shift = (sub & 1) * 4;
+diff --git a/src/kernels/dense/s8tc_fused.cu b/src/kernels/dense/s8tc_fused.cu
+index dc29209e..1ff0b947 100644
+--- a/src/kernels/dense/s8tc_fused.cu
++++ b/src/kernels/dense/s8tc_fused.cu
+@@ -1223,7 +1223,7 @@ void s8tc_silu_q8_fused(const weights::Dense& w, int m, const int32_t* q8_qs, co
+     const int target_ctas = eff_sms * 3;
+     int split_k = pick_s8tc_split_k(n_tiles, n_blks, max_sk, target_ctas);
+     if (split_k == 1 && max_sk >= 2) split_k = 2;
+-    const bool use_16w = ((n_blks / split_k) >= 16) && (n_tiles * split_k <= eff_sms * 3);
++    const bool use_16w = (eff_sms > 32) && ((n_blks / split_k) >= 16) && (n_tiles * split_k <= eff_sms * 3);
+     SEPPIA_CHECK(static_cast<std::size_t>(n_tiles) * static_cast<std::size_t>(split_k) *
+                          static_cast<std::size_t>(m) * 16u <=
+                      k_q8_partial_floats,
+diff --git a/src/kernels/gdn/tree_plan.h b/src/kernels/gdn/tree_plan.h
+index 21772e81..322549a8 100644
+--- a/src/kernels/gdn/tree_plan.h
++++ b/src/kernels/gdn/tree_plan.h
+@@ -79,6 +79,37 @@ SEPPIA_GDN_HD void derive_gdn_tree_plan_to(const TreeSpec& ts, int n_tok, uint64
+                                            uint64_t& save_slots_u64,
+                                            int8_t (*anc_out)[3] = nullptr) noexcept {
+     const int n = (n_tok < 0) ? 0 : (n_tok > k_gdn_max_tree_nodes ? k_gdn_max_tree_nodes : n_tok);
++    bool is_linear = true;
++#ifdef __CUDA_ARCH__
++#pragma unroll
++#endif
++    for (int t = 1; t < k_gdn_max_tree_nodes; ++t) {
++        if (t < n && detail::load_i8_relaxed(&ts.parent[t]) != static_cast<int8_t>(t - 1)) {
++            is_linear = false;
++            break;
++        }
++    }
++    if (is_linear) {
++        if (anc_out != nullptr) {
++#ifdef __CUDA_ARCH__
++#pragma unroll
++#endif
++            for (int t = 0; t < k_gdn_max_tree_nodes; ++t) {
++                if (t < n) {
++                    anc_out[t][0] = static_cast<int8_t>(t - 3);
++                    anc_out[t][1] = static_cast<int8_t>(t - 2);
++                    anc_out[t][2] = static_cast<int8_t>(t - 1);
++                } else {
++                    anc_out[t][0] = -3;
++                    anc_out[t][1] = -2;
++                    anc_out[t][2] = -1;
++                }
++            }
++        }
++        load_slots_u64 = ~0ULL;
++        save_slots_u64 = ~0ULL;
++        return;
++    }
+     const uint64_t node_mask = prefix_bitmask_u64(n);
+ 
+     uint64_t parent_u64 = ~0ULL;
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
 index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
@@ -1494,7 +1549,7 @@ index 3fc4afcc..e81bba15 100644
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..04973fe1 100644
+index a28379ce..d9c4df52 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -1503,8 +1558,8 @@ index a28379ce..04973fe1 100644
      paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
 +    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
 +    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.068f;
-+        c0_ratio_ = 0.70f;
++        step_cost_ratio_ = 0.20f;
++        c0_ratio_ = 0.72f;
 +    }
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
 +        step_cost_ratio_ = std::max(0.0f, *v);
@@ -1615,7 +1670,7 @@ index 0f0d29f0..0fdb56de 100644
          out.append(short_format_name(plan.drafter_format, false));
          out.append(" · T<=");
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..cea9a246 100644
+index fa6e6a45..5f309cb6 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1633,7 +1688,7 @@ index fa6e6a45..cea9a246 100644
 +    if (const auto cap_env = env::integer("SEPPIA_GRAPH_CACHE_CAP"); cap_env && *cap_env > 0) {
 +        step_graphs_.max_entries = static_cast<std::size_t>(*cap_env);
 +    } else if (cfg_.facts.cc() == 87 && cfg_.facts.vram_bytes <= (std::size_t{32} << 30)) {
-+        step_graphs_.max_entries = 20;
++        step_graphs_.max_entries = 12;
 +    }
      const bool use_uva_ple = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !use_uva_ple) {
@@ -1652,7 +1707,7 @@ index fa6e6a45..cea9a246 100644
          if (step_graphs_.contains(key)) return true;
          if (!has_warm_headroom()) return false;
          const auto replay = model::capture_only(step_graphs_, key, stream, [&] {
-@@ -124,6 +132,63 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+@@ -124,6 +132,64 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
      };
  
      const bool has_sparse_qsa = wants_sparse_qsa(state_->max_ctx);
@@ -1694,6 +1749,7 @@ index fa6e6a45..cea9a246 100644
 +                for (int solo_m = 2; solo_m <= max_linear_m; ++solo_m) {
 +                    if (can_overlap_draft_ctx_proj(solo_m)) continue;
 +                    if (split_ple_enabled) {
++                        if ((solo_m & 1) != 0 && solo_m != max_linear_m) continue;
 +                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
 +                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
 +                                                       StepKind::solo_verify_only, flags, 1, st})) {
@@ -1716,7 +1772,7 @@ index fa6e6a45..cea9a246 100644
      for (const bool sparse_qsa : {false, true}) {
          if (sparse_qsa && !has_sparse_qsa) continue;
          if (has_fast_head) {
-@@ -251,6 +316,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -251,6 +317,16 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
@@ -1725,14 +1781,15 @@ index fa6e6a45..cea9a246 100644
 +        effective_req.bucket_slots = 1;
 +        effective_req.verify_bucket_rows = 0;
 +        effective_req.total_rows = 1;
++        static const bool fwd_prof = env::flag("SEPPIA_FWD_PROF").value_or(false);
 +        const bool split_ple =
 +            state_->has_ple && !use_uva_ple && model_.ple_layer_idx > 0 &&
 +            model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
-+            effective_req.allow_graph && graphs_enabled_ && batch_ple_graph;
++            effective_req.allow_graph && graphs_enabled_ && batch_ple_graph && !fwd_prof;
          if (state_->pending_gdn.solo_active || state_->pending_gdn.batch_active) {
              flush_pending_gdn_if_needed(stream);
          }
-@@ -277,7 +351,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -277,7 +353,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
  
          const std::array<int32_t, 1> tok_arr{slot0.token_id};
          stage_embed_if_host(tok_arr);
@@ -1741,7 +1798,7 @@ index fa6e6a45..cea9a246 100644
              SEPPIA_CHECK(1 <= state_->ple_max_stage_tokens,
                           "qwen4::step_batch: PLE staging capacity < 1");
              state_->ple_prefetch.drain();
-@@ -286,11 +360,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -286,11 +362,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->ple_active_slot = 0;
          }
  
@@ -1753,7 +1810,7 @@ index fa6e6a45..cea9a246 100644
          const bool supports_s8tc_q6k =
              kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1);
          const SamplerGraphKey sk = state_->batch_sampler.select_graph_key(
-@@ -309,7 +378,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -309,7 +380,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
                                 !effective_req.allow_graph ? "disabled by request"
                                                            : "PLE staging buffer unavailable");
          }
@@ -1762,7 +1819,7 @@ index fa6e6a45..cea9a246 100644
              SEPPIA_CHECK(state_->ple_active_slot == 0,
                           "qwen4::step_batch: graphed staged PLE requires ple_active_slot == 0");
          }
-@@ -317,7 +386,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -317,7 +388,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->batch_sampler.stage_request(effective_req, stream);
          }
  
