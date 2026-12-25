@@ -1299,7 +1299,7 @@ index c5aea00f..614d325f 100644
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef7..d87d9c16 100644
+index 67335ef7..fd11abae 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -1478,7 +1478,7 @@ index 67335ef7..d87d9c16 100644
 +    static const std::optional<bool> no_fuse_override = env::flag("SEPPIA_S8TC_NO_FUSE_WL");
      const int nslots = m * shape.top_k;
      const bool wide = (nslots > k_s8tc_m1_max_slots);
-+    const bool skip_fuse_wl = wide || no_fuse_override.value_or(policy.sms > 0 && policy.sms <= 32);
++    const bool skip_fuse_wl = wide || no_fuse_override.value_or(false);
      if (wide) {
          CUDA_CHECK(pdl_launch(s8tc_build_worklist_wide_kernel, dim3(1), dim3(256), 0, stream,
                                policy.pdl, idx, nslots, shape.top_k, s.wl));
@@ -1545,7 +1545,7 @@ index 3fc4afcc..e81bba15 100644
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..2b111e15 100644
+index a28379ce..04973fe1 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -1581,14 +1581,12 @@ index a28379ce..2b111e15 100644
      }
      char msg[512];
      const std::string_view wf_name = weights::name_of(weight_format_);
-@@ -1369,7 +1388,9 @@ void DFlash2::init_shortlist(Stream stream) {
+@@ -1369,7 +1388,7 @@ void DFlash2::init_shortlist(Stream stream) {
              perf::state().note("dflash2_compact_q4_skipped_vram",
                                 "tight VRAM headroom; skipping compact Q4 shortlist");
          }
 -        if (shared_.unembed.layout == weights::DenseLayout::s8tc_16x32) {
-+        const bool low_bw_keep_tiers =
-+            facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
-+        if (!low_bw_keep_tiers && shared_.unembed.layout == weights::DenseLayout::s8tc_16x32) {
++        if (shared_.unembed.layout == weights::DenseLayout::s8tc_16x32 && chosen_tier >= 0) {
              const int keep_pruned = (chosen_tier >= 0) ? (chosen_tier + 1) : 0;
              if (keep_pruned < pruned_tiers) {
                  tiers_[static_cast<std::size_t>(keep_pruned)] =
@@ -1668,7 +1666,7 @@ index 0f0d29f0..0fdb56de 100644
          out.append(short_format_name(plan.drafter_format, false));
          out.append(" · T<=");
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..4be4b9f6 100644
+index fa6e6a45..cea9a246 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1705,16 +1703,25 @@ index fa6e6a45..4be4b9f6 100644
          if (step_graphs_.contains(key)) return true;
          if (!has_warm_headroom()) return false;
          const auto replay = model::capture_only(step_graphs_, key, stream, [&] {
-@@ -124,6 +132,46 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+@@ -124,6 +132,63 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
      };
  
      const bool has_sparse_qsa = wants_sparse_qsa(state_->max_ctx);
 +    if (direct && warm_direct && has_fast_head && weights_->spill_moe == nullptr &&
 +        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers) {
++        static const bool split_ple_enabled =
++            env::flag("SEPPIA_BATCH_PLE_OVERLAP")
++                .value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +        constexpr StepHeadKind hk = StepHeadKind::pruned_argmax;
 +        const uint8_t solo_flags = current_step_flags(true, false, false);
-+        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
-+            if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1, st})) {
++        if (split_ple_enabled) {
++            for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1, st})) {
++                    return;
++                }
++            }
++        } else {
++            if (!warm_key(StepGraphKey{1, hk, StepKind::linear_decode, solo_flags, 1})) {
 +                return;
 +            }
 +        }
@@ -1737,26 +1744,34 @@ index fa6e6a45..4be4b9f6 100644
 +                    std::clamp(drafter_->max_tokens() + 1, 2, k_max_decode_m);
 +                for (int solo_m = 2; solo_m <= max_linear_m; ++solo_m) {
 +                    if (can_overlap_draft_ctx_proj(solo_m)) continue;
-+                    for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                    if (split_ple_enabled) {
++                        for (StepStage st : {StepStage::pre_ple, StepStage::post_ple}) {
++                            if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
++                                                       StepKind::solo_verify_only, flags, 1, st})) {
++                                return;
++                            }
++                        }
++                    } else {
 +                        if (!warm_key(StepGraphKey{static_cast<uint8_t>(solo_m), hk,
-+                                                   StepKind::solo_verify_only, flags, 1, st})) {
++                                                   StepKind::solo_verify_only, flags, 1})) {
 +                            return;
 +                        }
 +                    }
 +                }
 +            }
 +        }
-+        log::info("qwen4: direct-PLE split graphs warmed");
++        log::info(split_ple_enabled ? "qwen4: direct-PLE split graphs warmed"
++                                    : "qwen4: direct-PLE full graphs warmed");
 +        return;
 +    }
      for (const bool sparse_qsa : {false, true}) {
          if (sparse_qsa && !has_sparse_qsa) continue;
          if (has_fast_head) {
-@@ -251,6 +299,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -251,6 +316,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
-+        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
++        static const bool batch_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +        BatchRequest effective_req = req;
 +        effective_req.bucket_slots = 1;
 +        effective_req.verify_bucket_rows = 0;
@@ -1768,7 +1783,7 @@ index fa6e6a45..4be4b9f6 100644
          if (state_->pending_gdn.solo_active || state_->pending_gdn.batch_active) {
              flush_pending_gdn_if_needed(stream);
          }
-@@ -277,7 +334,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -277,7 +351,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
  
          const std::array<int32_t, 1> tok_arr{slot0.token_id};
          stage_embed_if_host(tok_arr);
@@ -1777,7 +1792,7 @@ index fa6e6a45..4be4b9f6 100644
              SEPPIA_CHECK(1 <= state_->ple_max_stage_tokens,
                           "qwen4::step_batch: PLE staging capacity < 1");
              state_->ple_prefetch.drain();
-@@ -286,11 +343,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -286,11 +360,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->ple_active_slot = 0;
          }
  
@@ -1789,7 +1804,7 @@ index fa6e6a45..4be4b9f6 100644
          const bool supports_s8tc_q6k =
              kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1);
          const SamplerGraphKey sk = state_->batch_sampler.select_graph_key(
-@@ -309,7 +361,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -309,7 +378,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
                                 !effective_req.allow_graph ? "disabled by request"
                                                            : "PLE staging buffer unavailable");
          }
@@ -1798,7 +1813,7 @@ index fa6e6a45..4be4b9f6 100644
              SEPPIA_CHECK(state_->ple_active_slot == 0,
                           "qwen4::step_batch: graphed staged PLE requires ple_active_slot == 0");
          }
-@@ -317,7 +369,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -317,7 +386,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->batch_sampler.stage_request(effective_req, stream);
          }
  
@@ -2099,7 +2114,7 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..44f55365 100644
+index e18cfce6..2ab36eb7 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,7 @@
@@ -2115,7 +2130,7 @@ index e18cfce6..44f55365 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
++    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +    const bool use_split_ple = step_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2145,7 +2160,7 @@ index e18cfce6..44f55365 100644
      stage_embed_if_host(tok_span);
      const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !ple_uva) {
-+    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
++    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +    const bool use_split_ple = greedy_ple_graph && state_->has_ple && !ple_uva &&
 +                               model_.ple_layer_idx > 0 &&
 +                               model_.ple_layer_idx < model_.num_layers &&
@@ -2177,7 +2192,7 @@ index e18cfce6..44f55365 100644
                      stage_embed_if_host(tok_arr);
 -                    if (state_->has_ple && !ple_uva) {
 +                    static const bool single_ple_graph =
-+                        env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
++                        env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +                    const bool single_split_ple =
 +                        single_ple_graph && state_->has_ple && !ple_uva &&
 +                        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers &&
@@ -2211,7 +2226,7 @@ index e18cfce6..44f55365 100644
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
 +            static const bool batch_ple_graph =
-+                env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(false);
++                env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
 +            const bool split_ple =
 +                batch_ple_graph && state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
