@@ -68,11 +68,43 @@ jobs:
       - name: Prepare pinned v0.8.3 source
         run: bash scripts/prepare-seppia.sh seppia-src
 
+      - name: Configure swap for parallel CUDA compilation
+        run: |
+          if [ "$(swapon --show --noheadings | wc -l)" -eq 0 ]; then
+            AVAIL_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+            SWAP_GB=6
+            if [ "${AVAIL_GB:-0}" -lt 15 ]; then
+              SWAP_GB=4
+            fi
+            sudo fallocate -l "${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count="$((SWAP_GB * 1024))"
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+          free -h
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-orin-sm87-cuda12.2-${{ hashFiles('BASE_COMMIT.txt', 'patches/seppia-orin-sm87.patch') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-orin-sm87-cuda12.2-${{ hashFiles('BASE_COMMIT.txt', 'patches/seppia-orin-sm87.patch') }}-
+            ccache-orin-sm87-cuda12.2-
+
       - name: Build seppia (sm_87, CUDA 12.2, Ubuntu 20.04 ABI)
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/out"
+          mkdir -p "$GITHUB_WORKSPACE/out" "$GITHUB_WORKSPACE/.ccache"
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/work" \
+            -v "$GITHUB_WORKSPACE/.ccache:/ccache" \
+            -e CCACHE_DIR=/ccache \
+            -e CCACHE_MAXSIZE=4G \
+            -e CCACHE_COMPRESS=1 \
+            -e CCACHE_COMPRESSLEVEL=4 \
+            -e CCACHE_COMPILERCHECK=content \
+            -e CCACHE_NOHASHDIR=1 \
+            -e CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime,include_file_ctime \
             -w /work/seppia-src \
             nvidia/cuda:12.2.2-devel-ubuntu20.04 \
             bash -euo pipefail -c '
@@ -80,6 +112,12 @@ jobs:
               rm -f /etc/apt/sources.list.d/cuda*.list
               apt-get update
               apt-get install -y --no-install-recommends ca-certificates curl git gnupg software-properties-common ninja-build binutils file
+              curl -fsSL https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-aarch64-musl-static.tar.gz \
+                | tar -xz -C /tmp
+              install -m 0755 /tmp/ccache-4.14.4-linux-aarch64-musl-static/ccache /usr/local/bin/ccache
+              rm -rf /tmp/ccache-4.14.4-linux-aarch64-musl-static
+              ccache --version
+              ccache --zero-stats
               curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
               echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ focal main" > /etc/apt/sources.list.d/kitware.list
               add-apt-repository -y ppa:ubuntu-toolchain-r/test
@@ -91,8 +129,12 @@ jobs:
                 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DCMAKE_CUDA_HOST_COMPILER=g++-12 \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.2/bin/nvcc \
-                -DCUDAToolkit_ROOT=/usr/local/cuda-12.2
-              cmake --build --preset orin --target seppia test_dflash2_kernels test_models_kv_pool test_weights_policy test_models_qwen4_ple -j2
+                -DCUDAToolkit_ROOT=/usr/local/cuda-12.2 \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+              cmake --build --preset orin --target seppia test_dflash2_kernels test_models_kv_pool test_weights_policy test_models_qwen4_ple -j"$(nproc)"
+              ccache -s
               ./build/orin/test_models_kv_pool
               ./build/orin/test_weights_policy
               ./build/orin/test_models_qwen4_ple
