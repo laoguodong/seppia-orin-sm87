@@ -1166,6 +1166,57 @@ index 456a66e8..b6f8bdc4 100644
      } else {
          const int grp = sub >> 1;
          const int shift = (sub & 1) * 4;
+diff --git a/src/kernels/dense/s8tc.cu b/src/kernels/dense/s8tc.cu
+index de0a8a7f..d85e55bf 100644
+--- a/src/kernels/dense/s8tc.cu
++++ b/src/kernels/dense/s8tc.cu
+@@ -479,9 +479,25 @@ void launch_s8tc_gemv_bt(const weights::Dense& w, int m, const int32_t* q8_qs, c
+             const dim3 grid(gm, static_cast<unsigned>(n_tiles));
+             if constexpr (BT == 1) {
+                 if (m == 1) {
+-                    CUDA_CHECK(pdl_launch(s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, true>,
+-                                          grid, dim3(128), 0, stream, pdl, w_bytes, q8_qs, q8_ds,
+-                                          out, w.rows, w.cols, m, epi));
++                    const bool wide = (n_tiles <= 2 * eff_sms) ||
++                                      (n_tiles <= 3 * eff_sms && (n_tiles % eff_sms) != 0);
++                    if (wide && n_blks >= 32) {
++                        CUDA_CHECK(pdl_launch(s8tc_gemv_16r_sk_kernel<Fmt, 1, 8, OutF32, k_ev, true>,
++                                              grid, dim3(256), 0, stream, pdl, w_bytes, q8_qs,
++                                              q8_ds, out, w.rows, w.cols, m, epi));
++                    } else {
++                        CUDA_CHECK(pdl_launch(s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, true>,
++                                              grid, dim3(128), 0, stream, pdl, w_bytes, q8_qs,
++                                              q8_ds, out, w.rows, w.cols, m, epi));
++                    }
++                    return;
++                }
++            }
++            if constexpr (BT <= 4) {
++                if (n_tiles * static_cast<int>(gm) <= eff_sms && n_blks >= 16) {
++                    CUDA_CHECK(pdl_launch(s8tc_gemv_16r_sk_kernel<Fmt, BT, 16, OutF32, k_ev>, grid,
++                                          dim3(512), 0, stream, pdl, w_bytes, q8_qs, q8_ds, out,
++                                          w.rows, w.cols, m, epi));
+                     return;
+                 }
+             }
+diff --git a/src/kernels/dense/s8tc_fused.cu b/src/kernels/dense/s8tc_fused.cu
+index dc29209e..d9d4afbd 100644
+--- a/src/kernels/dense/s8tc_fused.cu
++++ b/src/kernels/dense/s8tc_fused.cu
+@@ -1220,10 +1220,11 @@ void s8tc_silu_q8_fused(const weights::Dense& w, int m, const int32_t* q8_qs, co
+         k_q8_partial_floats / (static_cast<std::size_t>(k_max_batch_decode_m) * 16u));
+     const int max_sk =
+         std::min({16, std::max(1, n_blks / 16), std::max(1, max_partial_tiles / n_tiles)});
+-    const int target_ctas = eff_sms * 3;
++    const int target_ctas = (m == 1 || eff_sms <= 32) ? (eff_sms * 2) : (eff_sms * 3);
+     int split_k = pick_s8tc_split_k(n_tiles, n_blks, max_sk, target_ctas);
+     if (split_k == 1 && max_sk >= 2) split_k = 2;
+-    const bool use_16w = ((n_blks / split_k) >= 16) && (n_tiles * split_k <= eff_sms * 3);
++    const bool use_16w = (m > 1 && m <= k_max_batch_decode_m && eff_sms > 32) &&
++                         ((n_blks / split_k) >= 16) && (n_tiles * split_k <= eff_sms * 3);
+     SEPPIA_CHECK(static_cast<std::size_t>(n_tiles) * static_cast<std::size_t>(split_k) *
+                          static_cast<std::size_t>(m) * 16u <=
+                      k_q8_partial_floats,
 diff --git a/src/kernels/moe/decode_formats.cuh b/src/kernels/moe/decode_formats.cuh
 index 33ababce..330562a2 100644
 --- a/src/kernels/moe/decode_formats.cuh
@@ -1458,7 +1509,7 @@ index 3fc4afcc..e81bba15 100644
      int full_ring_cap_ = 0;
      std::vector<int> layer_ring_slots_;
 diff --git a/src/models/common/dflash2/load.cpp b/src/models/common/dflash2/load.cpp
-index a28379ce..d6788efa 100644
+index a28379ce..14304086 100644
 --- a/src/models/common/dflash2/load.cpp
 +++ b/src/models/common/dflash2/load.cpp
 @@ -557,6 +557,18 @@ DFlash2::DFlash2(const draft::Settings& settings, const gpu::Facts& facts, bool
@@ -1467,8 +1518,8 @@ index a28379ce..d6788efa 100644
      paths_.pdl = facts_.has_pdl ? gpu::PdlMode::on : gpu::PdlMode::off;
 +    const bool low_bw = facts_.sms > 0 && facts_.sms <= 24 && facts_.mem_bw_gbps <= 256;
 +    if (step_cost_ratio_ > 0.0f && low_bw) {
-+        step_cost_ratio_ = 0.068f;
-+        c0_ratio_ = 0.70f;
++        step_cost_ratio_ = 0.20f;
++        c0_ratio_ = 0.72f;
 +    }
 +    if (const auto v = env::floating("SEPPIA_DFLASH2_STEP_COST")) {
 +        step_cost_ratio_ = std::max(0.0f, *v);
@@ -1480,6 +1531,28 @@ index a28379ce..d6788efa 100644
      const std::filesystem::path ckpt_path = resolve_dflash2_path(settings, model_path);
      cfg_ = load_config(ckpt_path);
      const std::size_t free_above_floor = vram::usable_bytes_above_floor(-1, vram_reserve_bytes_);
+diff --git a/src/models/common/graph.h b/src/models/common/graph.h
+index 09f1aad5..461c4375 100644
+--- a/src/models/common/graph.h
++++ b/src/models/common/graph.h
+@@ -95,6 +95,7 @@ template <class Key, class Payload = std::monostate, std::size_t MaxEntries = k_
+ struct GraphCache {
+     std::vector<GraphCacheEntry<Key, Payload>> entries;
+     std::uint64_t clock = 0;
++    std::size_t max_entries = MaxEntries;
+ 
+     GraphCache() = default;
+     ~GraphCache() noexcept { clear(); }
+@@ -118,7 +119,8 @@ struct GraphCache {
+ 
+     GraphCacheEntry<Key, Payload>& insert(const Key& key, cudaGraphExec_t exec,
+                                           Payload payload = {}, Stream stream = nullptr) {
+-        if (entries.size() >= MaxEntries) {
++        const std::size_t cap = std::max<std::size_t>(1, std::min(max_entries, MaxEntries));
++        while (entries.size() >= cap) {
+             auto victim = std::min_element(entries.begin(), entries.end(),
+                                            [](const auto& a, const auto& b) {
+                                                return a.last_use < b.last_use;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index e146f702..95671160 100644
 --- a/src/models/common/model.h
@@ -1512,8 +1585,29 @@ index e146f702..95671160 100644
      virtual void copy_kv_pages(std::span<const int32_t> /*dst_pages*/,
                                 std::span<const int32_t> /*src_pages*/) {}
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
+diff --git a/src/models/common/spec/auto_budget.cpp b/src/models/common/spec/auto_budget.cpp
+index 0f0d29f0..0fdb56de 100644
+--- a/src/models/common/spec/auto_budget.cpp
++++ b/src/models/common/spec/auto_budget.cpp
+@@ -1,4 +1,5 @@
+ #include "models/common/spec/auto_budget.h"
++#include "core/os.h"
+ 
+ #include <algorithm>
+ #include <cstddef>
+@@ -70,7 +71,9 @@ std::string format_auto_spec_summary(const AutoSpecInput& in, const AutoSpecPlan
+         in.drafter_kind == Kind::dflash2 ||
+         (in.drafter_kind == Kind::hybrid && in.has_dflash2_checkpoint);
+     if (is_dflash2) {
+-        const bool tree = (in.checkpoint_block_size >= 8 && plan.max_verify_nodes >= 8);
++        const bool low_bw = in.mem_bw_gbps > 0.0 && in.mem_bw_gbps <= 256.0;
++        const bool allow_tree = env::flag("SEPPIA_DFLASH2_TREE").value_or(!low_bw);
++        const bool tree = allow_tree && in.checkpoint_block_size >= 8 && plan.max_verify_nodes >= 8;
+         std::string out = tree ? "Tree-DFlash2 (" : "DFlash2 (";
+         out.append(short_format_name(plan.drafter_format, false));
+         out.append(" · T<=");
 diff --git a/src/models/qwen4/batch.cpp b/src/models/qwen4/batch.cpp
-index fa6e6a45..1007af2d 100644
+index fa6e6a45..4c89a3bf 100644
 --- a/src/models/qwen4/batch.cpp
 +++ b/src/models/qwen4/batch.cpp
 @@ -2,6 +2,7 @@
@@ -1524,9 +1618,15 @@ index fa6e6a45..1007af2d 100644
  #include "core/perf.h"
  
  #include <cuda_runtime.h>
-@@ -31,7 +32,9 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+@@ -30,8 +31,15 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+                                      std::span<const int> verify_row_buckets,
                                       std::size_t vram_floor_bytes) {
      if (!graphs_enabled_ || !state_->batch_pool_initialized) return;
++    if (const auto cap_env = env::integer("SEPPIA_GRAPH_CACHE_CAP"); cap_env && *cap_env > 0) {
++        step_graphs_.max_entries = static_cast<std::size_t>(*cap_env);
++    } else if (cfg_.facts.cc() == 87 && cfg_.facts.vram_bytes <= (std::size_t{32} << 30)) {
++        step_graphs_.max_entries = 20;
++    }
      const bool use_uva_ple = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
 -    if (state_->has_ple && !use_uva_ple) {
 +    const bool direct = state_->has_ple && !use_uva_ple;
@@ -1535,7 +1635,16 @@ index fa6e6a45..1007af2d 100644
          if (state_->ple_dev_raw[0].data() == nullptr) return;
          state_->ple_prefetch.drain();
          state_->ple_active_slot = 0;
-@@ -124,6 +127,46 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+@@ -107,7 +115,7 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
+ 
+     Stream stream = stream_.get();
+     auto warm_key = [&](const StepGraphKey& key) -> bool {
+-        if (step_graphs_.entries.size() >= k_step_graph_cache_cap) return false;
++        if (step_graphs_.entries.size() >= step_graphs_.max_entries) return false;
+         if (step_graphs_.contains(key)) return true;
+         if (!has_warm_headroom()) return false;
+         const auto replay = model::capture_only(step_graphs_, key, stream, [&] {
+@@ -124,6 +132,46 @@ void Qwen4Runtime::warm_batch_graphs(std::span<const int> slot_buckets,
      };
  
      const bool has_sparse_qsa = wants_sparse_qsa(state_->max_ctx);
@@ -1582,7 +1691,7 @@ index fa6e6a45..1007af2d 100644
      for (const bool sparse_qsa : {false, true}) {
          if (sparse_qsa && !has_sparse_qsa) continue;
          if (has_fast_head) {
-@@ -251,6 +294,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -251,6 +299,15 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
           req.slots[0].offset_rows == 0);
      if (is_solo_linear_t1) {
          const SlotInput& slot0 = req.slots[0];
@@ -1598,7 +1707,7 @@ index fa6e6a45..1007af2d 100644
          if (state_->pending_gdn.solo_active || state_->pending_gdn.batch_active) {
              flush_pending_gdn_if_needed(stream);
          }
-@@ -277,7 +329,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -277,7 +334,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
  
          const std::array<int32_t, 1> tok_arr{slot0.token_id};
          stage_embed_if_host(tok_arr);
@@ -1607,7 +1716,7 @@ index fa6e6a45..1007af2d 100644
              SEPPIA_CHECK(1 <= state_->ple_max_stage_tokens,
                           "qwen4::step_batch: PLE staging capacity < 1");
              state_->ple_prefetch.drain();
-@@ -286,11 +338,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -286,11 +343,6 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->ple_active_slot = 0;
          }
  
@@ -1619,7 +1728,7 @@ index fa6e6a45..1007af2d 100644
          const bool supports_s8tc_q6k =
              kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1);
          const SamplerGraphKey sk = state_->batch_sampler.select_graph_key(
-@@ -309,7 +356,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -309,7 +361,7 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
                                 !effective_req.allow_graph ? "disabled by request"
                                                            : "PLE staging buffer unavailable");
          }
@@ -1628,7 +1737,7 @@ index fa6e6a45..1007af2d 100644
              SEPPIA_CHECK(state_->ple_active_slot == 0,
                           "qwen4::step_batch: graphed staged PLE requires ple_active_slot == 0");
          }
-@@ -317,7 +364,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
+@@ -317,7 +369,11 @@ BatchResult Qwen4Runtime::step_batch(const BatchRequest& req) {
              state_->batch_sampler.stage_request(effective_req, stream);
          }
  
@@ -1642,7 +1751,7 @@ index fa6e6a45..1007af2d 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..5e889f95 100644
+index 4f9331c9..3ba2f427 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -1310,6 +1310,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
@@ -1654,7 +1763,22 @@ index 4f9331c9..5e889f95 100644
      const int hidden = model_.hidden;
      const int hc_count = eff_hc_count(model_);
      const int hc_lowrank = eff_hc_lowrank(model_);
-@@ -2968,7 +2970,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2448,8 +2450,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+     auto shared_gate = c.alloc<__nv_bfloat16>(tokens, lw.moe.shared_gate_inp.rows);
+     const kernels::moe::SharedExpert sh_spec{lw.moe.shared_gate, lw.moe.shared_up,
+                                              lw.moe.shared_down, shared_out.data};
++    static const std::optional<bool> sh9_override = env::flag("SEPPIA_USE_SH9");
++    const bool allow_sh9 =
++        sh9_override.has_value()
++            ? *sh9_override
++            : (tokens <= 1 || cfg_.facts.l2_bytes >= (std::size_t{32} << 20));
+     const bool use_sh9 =
+-        !use_prefill_moe && piggyback_gate && !cache.active() &&
++        allow_sh9 && !use_prefill_moe && piggyback_gate && !cache.active() &&
+         kernels::moe::supports_fused_s8tc_shared_decode(lw.moe.experts, sh_spec, tokens, shape);
+     const bool fused_s8tc = !use_prefill_moe && can_s8tc;
+     const bool fused_nvfp4 = !use_prefill_moe && !fused_s8tc && can_nvfp4;
+@@ -2968,7 +2975,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const bool is_batch = (key.mode == StepKind::batch_verify);
      const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
@@ -1674,7 +1798,7 @@ index 4f9331c9..5e889f95 100644
      const int capture_slots =
          is_batch ? std::min<int>({state_->max_slots, rows,
                                    std::max<int>(1, static_cast<int>(key.bucket_slots))})
-@@ -2983,7 +2997,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2983,7 +3002,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
  
      if (!c.is_measuring()) {
@@ -1683,7 +1807,7 @@ index 4f9331c9..5e889f95 100644
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
                                         sizeof(StepInDev), cudaMemcpyDefault, c.stream));
              cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-@@ -3034,7 +3048,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3034,7 +3053,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          (is_batch && rows > k_max_step_rows)
              ? c.alloc<__nv_bfloat16>(rows, hc_dim)
              : nn::Tensor<__nv_bfloat16>{state_->dev_hc_mid, rows, hc_dim};
@@ -1692,7 +1816,7 @@ index 4f9331c9..5e889f95 100644
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -3075,7 +3089,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3075,7 +3094,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
              : -1;
      bool bg_proj_launched = false;
  
@@ -1701,7 +1825,7 @@ index 4f9331c9..5e889f95 100644
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                    hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
                    hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
-@@ -3091,6 +3105,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3091,6 +3110,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          }
      }
  
@@ -1713,7 +1837,7 @@ index 4f9331c9..5e889f95 100644
      static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
      const bool solo_seal_wide =
          !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
-@@ -3264,7 +3283,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3264,7 +3288,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          state_->draft_join_event.wait(c.stream);
      }
  
@@ -1723,7 +1847,7 @@ index 4f9331c9..5e889f95 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_mapped_dev(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDefault, c.stream));
      }
-@@ -3273,15 +3293,17 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3273,15 +3298,17 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
  model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key, bool allow_graph,
                                                         const BatchRequest* batch_req) {
      Stream s = stream_.get();
@@ -1744,7 +1868,7 @@ index 4f9331c9..5e889f95 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
                                     sizeof(StepInDev), cudaMemcpyHostToDevice, s));
          state_->ev_in_consumed.record(s);
-@@ -3301,13 +3323,14 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3301,13 +3328,14 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
  
      model::GraphCaptureResult replay{};
      if (allow_graph && graphs_enabled_) {
@@ -1761,7 +1885,7 @@ index 4f9331c9..5e889f95 100644
          const bool fb = (replay.status == model::GraphReplay::fallback);
          const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
          if (key.mode == StepKind::solo_drafter_mega) {
-@@ -3328,8 +3351,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3328,8 +3356,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          emit_body();
      }
  
@@ -1772,7 +1896,7 @@ index 4f9331c9..5e889f95 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3360,35 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3365,35 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
@@ -1914,7 +2038,7 @@ index 7dd2ff21..d5aee7da 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..967c5c6e 100644
+index e18cfce6..0e724106 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,7 @@
@@ -1925,7 +2049,100 @@ index e18cfce6..967c5c6e 100644
  #include "core/perf.h"
  #include "kernels/attn/gqa_qsa.h"
  #include "kernels/common/tree_spec.h"
-@@ -997,9 +998,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -185,16 +186,27 @@ const float* Qwen4Runtime::run_step(int m) {
+                                             static_cast<std::size_t>(m));
+     stage_embed_if_host(tok_span);
+     const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
+-    if (state_->has_ple && !ple_uva) {
++    static const bool step_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++    const bool use_split_ple = step_ple_graph && state_->has_ple && !ple_uva &&
++                               model_.ple_layer_idx > 0 &&
++                               model_.ple_layer_idx < model_.num_layers &&
++                               weights_->spill_moe == nullptr && graphs_enabled_;
++    if (state_->has_ple && !ple_uva && !use_split_ple) {
++        state_->ple_prefetch.drain();
+         stage_ple_from_slot(0, 0, tok_span);
+         state_->ple_ready_event[0].wait(stream_.get());
++        state_->ple_active_slot = 0;
+     }
+     set_l2_window_suspended(false);
+     const StepGraphKey key{
+         static_cast<uint8_t>(m), StepHeadKind::dense_logits, StepKind::linear_decode,
+         current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + m)),
+         1};
+-    (void)run_step_graph(key, !state_->has_ple || ple_uva);
++    if (use_split_ple) {
++        (void)run_split_ple_graph(key, true, tok_span, perf::state().decode_graph);
++    } else {
++        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++    }
+     if (state_->has_ple && !ple_uva) {
+         state_->ple_consumed_event[0].record(stream_.get());
+         state_->ple_dev_in_use[0] = true;
+@@ -221,9 +233,16 @@ void Qwen4Runtime::run_greedy_step1() {
+     const std::span<const int32_t> tok_span(state_->last_set_tokens.data(), 1);
+     stage_embed_if_host(tok_span);
+     const bool ple_uva = state_->has_ple && weights_->ple_uva_dev_ptr != nullptr;
+-    if (state_->has_ple && !ple_uva) {
++    static const bool greedy_ple_graph = env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++    const bool use_split_ple = greedy_ple_graph && state_->has_ple && !ple_uva &&
++                               model_.ple_layer_idx > 0 &&
++                               model_.ple_layer_idx < model_.num_layers &&
++                               weights_->spill_moe == nullptr && graphs_enabled_;
++    if (state_->has_ple && !ple_uva && !use_split_ple) {
++        state_->ple_prefetch.drain();
+         stage_ple_from_slot(0, 0, tok_span);
+         state_->ple_ready_event[0].wait(stream_.get());
++        state_->ple_active_slot = 0;
+     }
+     set_l2_window_suspended(false);
+     const bool fast_greedy = kernels::dense::supports_s8tc_q6k_topk(weights_->lm_head, 1, 1) ||
+@@ -233,7 +252,11 @@ void Qwen4Runtime::run_greedy_step1() {
+         StepKind::linear_decode,
+         current_step_flags(slot0_block_table() != nullptr, wants_sparse_qsa(state_->cur_pos + 1)),
+         1};
+-    (void)run_step_graph(key, !state_->has_ple || ple_uva);
++    if (use_split_ple) {
++        (void)run_split_ple_graph(key, true, tok_span, perf::state().decode_graph);
++    } else {
++        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++    }
+     if (!fast_greedy) {
+         nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+                                   state_->decode_scratch.capacity_bytes(), stream_.get());
+@@ -890,9 +913,17 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                     set_inputs(tok_arr, round_pos);
+                     ensure_kv_capacity(round_pos + 1);
+                     stage_embed_if_host(tok_arr);
+-                    if (state_->has_ple && !ple_uva) {
++                    static const bool single_ple_graph =
++                        env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true);
++                    const bool single_split_ple =
++                        single_ple_graph && state_->has_ple && !ple_uva &&
++                        model_.ple_layer_idx > 0 && model_.ple_layer_idx < model_.num_layers &&
++                        weights_->spill_moe == nullptr && graphs_enabled_;
++                    if (state_->has_ple && !ple_uva && !single_split_ple) {
++                        state_->ple_prefetch.drain();
+                         stage_ple_from_slot(0, 0, tok_arr);
+                         state_->ple_ready_event[0].wait(stream_.get());
++                        state_->ple_active_slot = 0;
+                     }
+                     const StepGraphKey key{
+                         1,
+@@ -901,7 +932,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                         current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
+                         1,
+                     };
+-                    (void)run_step_graph(key, !state_->has_ple || ple_uva);
++                    if (single_split_ple) {
++                        (void)run_split_ple_graph(key, true, tok_arr, perf::state().decode_graph);
++                    } else {
++                        (void)run_step_graph(key, !state_->has_ple || ple_uva);
++                    }
+                     if (use_fast_greedy) {
+                         cuda::sync_download(stream_.get());
+                         state_->step_in_in_flight = false;
+@@ -997,9 +1032,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
              const std::span<const int32_t> tok_span(batch_tokens.data(),
                                                      static_cast<std::size_t>(exec_rows));
              stage_embed_if_host(tok_span);
@@ -1946,7 +2163,7 @@ index e18cfce6..967c5c6e 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1032,14 +1043,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1077,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
