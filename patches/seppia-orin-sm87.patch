@@ -1295,7 +1295,7 @@ index 21772e81..322549a8 100644
  
      uint64_t parent_u64 = ~0ULL;
 diff --git a/src/kernels/head/pruned_unembed.cu b/src/kernels/head/pruned_unembed.cu
-index 09ae3546..456039bb 100644
+index 09ae3546..39153206 100644
 --- a/src/kernels/head/pruned_unembed.cu
 +++ b/src/kernels/head/pruned_unembed.cu
 @@ -18,6 +18,8 @@
@@ -2234,15 +2234,26 @@ index 09ae3546..456039bb 100644
  
      if (use_s8) {
          prep_query_kernel<H, true><<<static_cast<unsigned>(m), prep_threads, 0, stream>>>(
-@@ -3482,6 +4132,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+@@ -3482,28 +4132,52 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
              x_bf16, m, idx.cols, idx.mu, sv.hdr);
      }
      CUDA_CHECK(cudaGetLastError());
 +    pruned_prof_state().mark(1, stream);
  
-     if (m == 1) {
+-    if (m == 1) {
++    static const bool m1_plane012 = []() {
++        const char* v = std::getenv("SEPPIA_ORIN_M1_PLANE012");
++        if (v == nullptr || v[0] == '\0') return true;
++        return !(v[0] == '0' && v[1] == '\0');
++    }();
++
++    if (m == 1 && m1_plane012) {
++        launch_multi_stages<H, IsTopK, 1, EmitProb>(x_bf16, m, pass1_ctas, n_cands, use_s8, top_k,
++                                                    softcap, round_bf16_out, w, idx, filter_grid,
++                                                    sv, stream);
++    } else if (m == 1) {
          const auto* p01 = reinterpret_cast<const uint4*>(idx.plane01);
-@@ -3489,21 +4140,34 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+         const auto* p2 = reinterpret_cast<const uint2*>(idx.plane2);
          const auto* m01 = reinterpret_cast<const float2*>(idx.meta01);
          const dim3 grid(static_cast<unsigned>(pass1_ctas));
  
@@ -2282,7 +2293,7 @@ index 09ae3546..456039bb 100644
  
          if (use_s8) {
              refine_plane2_s8_m1_kernel<H><<<grid, 256, 0, stream>>>(
-@@ -3515,8 +4179,10 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+@@ -3515,8 +4189,10 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
                  sv.surv3_masks);
          }
          CUDA_CHECK(cudaGetLastError());
@@ -2293,7 +2304,7 @@ index 09ae3546..456039bb 100644
      } else if (m == 2) {
          launch_multi_stages<H, IsTopK, 2, EmitProb>(x_bf16, m, pass1_ctas, n_cands, use_s8, top_k,
                                                      softcap, round_bf16_out, w, idx, filter_grid,
-@@ -3583,6 +4249,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+@@ -3583,6 +4259,7 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
              ? std::min(std::max(pass1_ctas, current_device_caps().sms * 4),
                         std::max(1, (rows + 7) / 8))
              : pass1_ctas;
@@ -2301,7 +2312,7 @@ index 09ae3546..456039bb 100644
      const dim3 fin_grid(static_cast<unsigned>(fin_ctas));
      dispatch_fmt_layout(w, [&](auto fmt_tag, auto layout_tag) {
          constexpr weights::DenseFormat k_fmt = decltype(fmt_tag)::value;
-@@ -3595,24 +4262,32 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
+@@ -3595,24 +4272,32 @@ void launch_pipeline_h(const __nv_bfloat16* x_bf16, int m, int top_k, float soft
          } else {
              (void)top_k;
              (void)round_bf16_out;
@@ -2339,7 +2350,7 @@ index 09ae3546..456039bb 100644
                                          cudaFuncAttributePreferredSharedMemoryCarveout, 100));
          CUDA_CHECK(cudaFuncSetAttribute(pass1_plane012_s8_kernel<H, 8, true>,
                                          cudaFuncAttributePreferredSharedMemoryCarveout, 100));
-@@ -3714,4 +4389,46 @@ void topk(const void* x_bf16, int m, int top_k, const weights::Dense& w, const I
+@@ -3714,4 +4399,46 @@ void topk(const void* x_bf16, int m, int top_k, const weights::Dense& w, const I
      });
  }
  
