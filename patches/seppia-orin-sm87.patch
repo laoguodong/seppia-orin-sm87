@@ -1776,18 +1776,10 @@ index fa6e6a45..cea9a246 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..a86f3615 100644
+index 4f9331c9..a8b10b3c 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
-@@ -3,6 +3,7 @@
- 
- #include "core/cuda_check.h"
- #include "core/check.h"
-+#include "core/env.h"
- #include "core/math.h"
- #include "core/log.h"
- #include "core/perf.h"
-@@ -22,6 +23,8 @@
+@@ -22,6 +22,8 @@
  #include <cuda_runtime.h>
  
  #include <algorithm>
@@ -1796,7 +1788,7 @@ index 4f9331c9..a86f3615 100644
  #include <cmath>
  #include <cstring>
  #include <string>
-@@ -32,6 +35,131 @@
+@@ -32,6 +34,131 @@
  namespace seppia::models::qwen4 {
  namespace {
  
@@ -1928,7 +1920,7 @@ index 4f9331c9..a86f3615 100644
  bool prepare_shared_x(nn::Ctx& c, nn::Tensor<const __nv_bfloat16> x,
                        std::initializer_list<const weights::Dense*> ws) {
      if (c.is_measuring() || x.rows <= 0 || x.rows > kernels::dense::k_max_batch_decode_m) {
-@@ -1310,6 +1438,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
+@@ -1310,6 +1437,8 @@ const HcWeights* Qwen4Runtime::next_layer_hc(int layer_idx, int end_layer) const
  }
  
  HcPrefillCache Qwen4Runtime::init_hc_prefill_cache(nn::Ctx& c, int tokens) const {
@@ -1937,7 +1929,7 @@ index 4f9331c9..a86f3615 100644
      const int hidden = model_.hidden;
      const int hc_count = eff_hc_count(model_);
      const int hc_lowrank = eff_hc_lowrank(model_);
-@@ -1938,11 +2068,13 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
+@@ -1938,11 +2067,13 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
                            lw.gdn.norm_w, core_out.data, q8.qs, q8.ds, nullptr,
                            batch_slots->slots_dev, batch_slots->bucket_slots, tokens, banks,
                            c.stream, ba_stride, batch_slots->slot_trees_dev)
@@ -1953,7 +1945,7 @@ index 4f9331c9..a86f3615 100644
          }
          emit_attn_out(c, lw.gdn.out, core_out, out, out_q8, hc_write);
          return out;
-@@ -2337,6 +2469,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -2337,6 +2468,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                               k.data, v.data, tokens, rope_pos0, pos_dev, mrope_thw, tree_depth);
              }
              if (fork_idx) state_->join_event.wait(main_stream);
@@ -1961,7 +1953,7 @@ index 4f9331c9..a86f3615 100644
              qsa_prep_idx(c, lw, model_, d, proj, proj.idx_src, q_idx.data, k_idx.data, tokens, pos0,
                           pos_dev, any_sparse, tree_depth);
              if (direct_kv) {
-@@ -2392,6 +2525,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -2392,6 +2524,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                   .block_table = block_table, .max_pages = state_->max_pages_per_slot,
                   .shape = shape, .sms = cfg_.facts.sms},
                  c.stream);
@@ -1969,7 +1961,7 @@ index 4f9331c9..a86f3615 100644
          }
      } else {
          qsa_run_prefill_slices(c, *state_, lw, model_, d, shape, full_idx, proj, slices, is_packed,
-@@ -2448,8 +2582,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2448,8 +2581,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
      auto shared_gate = c.alloc<__nv_bfloat16>(tokens, lw.moe.shared_gate_inp.rows);
      const kernels::moe::SharedExpert sh_spec{lw.moe.shared_gate, lw.moe.shared_up,
                                               lw.moe.shared_down, shared_out.data};
@@ -1984,7 +1976,7 @@ index 4f9331c9..a86f3615 100644
          kernels::moe::supports_fused_s8tc_shared_decode(lw.moe.experts, sh_spec, tokens, shape);
      const bool fused_s8tc = !use_prefill_moe && can_s8tc;
      const bool fused_nvfp4 = !use_prefill_moe && !fused_s8tc && can_nvfp4;
-@@ -2634,6 +2773,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2634,6 +2772,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
  
          const int32_t* const exec_idx =
              (use_spill_moe || cache.active()) ? slot_idx.data : top_idx.data;
@@ -1992,7 +1984,7 @@ index 4f9331c9..a86f3615 100644
          const auto* x_u16 = reinterpret_cast<const uint16_t*>(x.data);
          const float* moe_slots_f32 = nullptr;
          const bool fused_nvfp4_hc_write =
-@@ -2684,6 +2824,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2684,6 +2823,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                                          0, c.stream, use_pdl);
              }
          }
@@ -2000,7 +1992,7 @@ index 4f9331c9..a86f3615 100644
          if (!use_sh9 && !split_moe_fill) {
              if (fork_shared) {
                  if (!early_aux_fork) launch_forked_shared();
-@@ -2692,6 +2833,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2692,6 +2832,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                  run_shared(c);
              }
          }
@@ -2008,7 +2000,7 @@ index 4f9331c9..a86f3615 100644
          if (fused_nvfp4_hc_write) {
              kernels::moe::down_nvfp4_bf16tc_hc_write(
                  reinterpret_cast<const uint16_t*>(up_act.data), tokens, exec_idx, top_wts.data,
-@@ -2715,6 +2857,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2715,6 +2856,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                        hc_state.data, moe_acc.data, nullptr, shared_out.data, shared_gate.data,
                        inject_w, next_norm_w, hc_norm_out.data, tokens, hidden, hc_count,
                        model_.rms_norm_eps, c.stream, q8.qs, q8.ds, cvec_dir);
@@ -2016,7 +2008,7 @@ index 4f9331c9..a86f3615 100644
          if (hc_cache != nullptr) hc_cache->valid = false;
          return;
      }
-@@ -2796,6 +2939,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2796,6 +2938,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
      if (lw.has_ple) {
          run_ple_layer(c, lw, hc_state, tokens, deferred, ple_tokens_dev, slot_id, prefill_slices,
                        batch_slots);
@@ -2024,7 +2016,7 @@ index 4f9331c9..a86f3615 100644
          hc_norm_valid = false;
          hc_q8_valid = false;
          if (hc_cache != nullptr) hc_cache->valid = false;
-@@ -2829,6 +2973,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2829,6 +2972,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_attn_q8, attn_taps, num_taps_, prev_slot,
                              x_q8_ready, hc_cache);
@@ -2032,7 +2024,7 @@ index 4f9331c9..a86f3615 100644
          const weights::Dense& attn_out_w = lw.full_attn ? lw.qsa.o : lw.gdn.out;
          const bool use_hc_write =
              hc_cache == nullptr && !is_prefill && hc_count == k_hc_count &&
-@@ -2864,6 +3009,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2864,6 +3008,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
              }
              hc_norm_valid = true;
          }
@@ -2040,7 +2032,7 @@ index 4f9331c9..a86f3615 100644
      }
  
      {
-@@ -2883,6 +3029,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2883,6 +3028,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_mlp_q8, nullptr, 0, -1, x_q8_ready,
                              hc_cache);
@@ -2048,7 +2040,7 @@ index 4f9331c9..a86f3615 100644
          bool next_q8 = false;
          const edit::Visit mlp_edit = edit_plan_.mlp_at(layer_idx);
          const float* const cvec_dir = mlp_edit.has_steer() ? mlp_edit.steer_vec : nullptr;
-@@ -2968,7 +3115,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2968,7 +3114,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const bool is_batch = (key.mode == StepKind::batch_verify);
      const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
@@ -2068,7 +2060,7 @@ index 4f9331c9..a86f3615 100644
      const int capture_slots =
          is_batch ? std::min<int>({state_->max_slots, rows,
                                    std::max<int>(1, static_cast<int>(key.bucket_slots))})
-@@ -2983,7 +3142,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2983,7 +3141,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
  
      if (!c.is_measuring()) {
@@ -2077,7 +2069,7 @@ index 4f9331c9..a86f3615 100644
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
                                         sizeof(StepInDev), cudaMemcpyDefault, c.stream));
              cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-@@ -3030,11 +3189,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3030,11 +3188,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const int64_t* const pos_dev =
          is_batch ? nullptr : (state_->step_in_dev ? state_->step_in_dev->pos : nullptr);
  
@@ -2093,7 +2085,7 @@ index 4f9331c9..a86f3615 100644
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -3075,7 +3237,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3075,7 +3236,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
              : -1;
      bool bg_proj_launched = false;
  
@@ -2103,7 +2095,7 @@ index 4f9331c9..a86f3615 100644
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                    hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
                    hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
-@@ -3091,6 +3254,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3091,6 +3253,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          }
      }
  
@@ -2115,7 +2107,7 @@ index 4f9331c9..a86f3615 100644
      static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
      const bool solo_seal_wide =
          !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
-@@ -3100,6 +3268,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3100,6 +3267,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      if (!is_batch && !solo_seal_wide && !c.is_measuring()) {
          seal_step_all_layers(rows, bt0, c.stream);
      }
@@ -2123,7 +2115,7 @@ index 4f9331c9..a86f3615 100644
  
      const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
      uint16_t* const head_taps = (last_slot >= 0) ? taps_out : nullptr;
-@@ -3264,24 +3433,31 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3264,24 +3432,31 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          state_->draft_join_event.wait(c.stream);
      }
  
@@ -2159,7 +2151,7 @@ index 4f9331c9..a86f3615 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
                                     sizeof(StepInDev), cudaMemcpyHostToDevice, s));
          state_->ev_in_consumed.record(s);
-@@ -3300,14 +3476,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3300,14 +3475,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
      auto& metric = is_spec_metric ? perf::state().spec_graph : perf::state().decode_graph;
  
      model::GraphCaptureResult replay{};
@@ -2178,7 +2170,7 @@ index 4f9331c9..a86f3615 100644
          const bool fb = (replay.status == model::GraphReplay::fallback);
          const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
          if (key.mode == StepKind::solo_drafter_mega) {
-@@ -3328,8 +3505,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3328,8 +3504,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          emit_body();
      }
  
@@ -2189,7 +2181,7 @@ index 4f9331c9..a86f3615 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3514,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3513,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
