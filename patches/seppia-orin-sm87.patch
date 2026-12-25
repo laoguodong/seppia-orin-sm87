@@ -1252,18 +1252,9 @@ index de0a8a7f..f3f7d021 100644
          partial_wave ? (eff_sms * 4)
                       : ((n_tiles * 8 < eff_sms) ? ((eff_sms * 5) / 2) : (eff_sms * 2));
 diff --git a/src/kernels/dense/s8tc_fused.cu b/src/kernels/dense/s8tc_fused.cu
-index dc29209e..e59895dd 100644
+index dc29209e..5267a79c 100644
 --- a/src/kernels/dense/s8tc_fused.cu
 +++ b/src/kernels/dense/s8tc_fused.cu
-@@ -1103,7 +1103,7 @@ void launch_s8tc_silu_q8_fmt(const uint8_t* w_bytes, int rows, int cols, int m,
-     l2::dispatch_evict(use_l2, [&](auto ev_c) {
-         constexpr l2::Evict k_ev = std::decay_t<decltype(ev_c)>::value;
-         if (m == 1) {
--            if (use_16w) {
-+            if (use_16w && eff_sms > 32) {
-                 launch_s8tc_silu_q8_one<Fmt, 1, true, k_ev, 16>(
-                     w_bytes, rows, cols, m, grid, q8_qs, q8_ds, split_partial, split_done,
-                     silu_bf16_out, tail_out, q8_qs_out, q8_ds_out, spec, use_pdl, stream);
 @@ -1220,10 +1220,11 @@ void s8tc_silu_q8_fused(const weights::Dense& w, int m, const int32_t* q8_qs, co
          k_q8_partial_floats / (static_cast<std::size_t>(k_max_batch_decode_m) * 16u));
      const int max_sk =
