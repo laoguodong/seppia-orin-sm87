@@ -2873,7 +2873,7 @@ index 3fc4afcc..50ea04ea 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..fa85e8b2 100644
+index a15d940f..368a5a36 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -2981,12 +2981,12 @@ index a15d940f..fa85e8b2 100644
 +        tier_misses[static_cast<std::size_t>(t)] =
 +            std::popcount(miss_mask_[static_cast<std::size_t>(t)]);
 +    }
-+    static const bool seg_hyst_on = env::flag("SEPPIA_DFLASH2_SEG_HYST").value_or(true);
-+    const bool use_hyst = (segment_mode_ != 0) && seg_hyst_on;
++    static const int seg_hyst_mode = env::integer_or("SEPPIA_DFLASH2_SEG_HYST", 0);
++    const int hyst_mode = (segment_mode_ != 0) ? seg_hyst_mode : 0;
 +    const int chosen = shortlist::select_tier_hysteresis(
 +        active_tier_, pruned_tiers, obs_count_,
 +        std::span<const int>(tier_misses.data(), static_cast<std::size_t>(pruned_tiers)),
-+        new_non_special, clean_down_obs_, use_hyst);
++        new_non_special, clean_down_obs_, hyst_mode);
 +    if (chosen != active_tier_) {
 +        const int prev_tier = active_tier_;
 +        if (chosen > prev_tier) ++tier_upgrades_;
@@ -4331,10 +4331,10 @@ index e146f702..95671160 100644
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
 diff --git a/src/models/common/qwen4_seg.h b/src/models/common/qwen4_seg.h
 new file mode 100644
-index 00000000..18b58bb5
+index 00000000..da540186
 --- /dev/null
 +++ b/src/models/common/qwen4_seg.h
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,180 @@
 +#pragma once
 +
 +#include "models/common/dflash2_config.h"
@@ -4358,13 +4358,18 @@ index 00000000..18b58bb5
 +constexpr int mode_for(int requested, int vocab, uint64_t vocab_hash, int override_vocab,
 +                       bool has_map, bool exl3) noexcept {
 +    return vocab_hash && vocab == k_vocab && !override_vocab && !has_map && !exl3 &&
-+                   (requested >= 1 && requested <= 3)
++                   (requested >= 1 && requested <= 4)
 +               ? requested
 +               : 0;
 +}
 +
 +constexpr ShortlistTierPlan plan(int mode, int vocab, int top_k) noexcept {
 +    if (!mode) return plan_shortlist_tiers(vocab, top_k);
++    if (mode == 4) {
++        // Continuous EN + GAP1 + CJK [0..148351] + 512 tail [247808..248319] + 512 hot [148352..148863]
++        constexpr int tier1_rows = k_cjk_end + k_shortlist_hot_slots + k_shortlist_hot_slots;
++        return {{{k_seg_tier0, tier1_rows, vocab, 0}}, 3};
++    }
 +    constexpr int base_rows = k_base + k_shortlist_hot_slots;
 +    if (mode == 3) {
 +        return {{{k_seg_tier0, base_rows + k_cjk_end - k_cjk_start, vocab, 0}}, 3};
@@ -4377,11 +4382,16 @@ index 00000000..18b58bb5
 +
 +constexpr int hot_base(int mode, int t, int offset) noexcept {
 +    if (!mode || (t == 0 && mode != 2)) return offset;
++    if (mode == 4) return k_cjk_end;
 +    return t == 1 && mode != 3 ? k_cjk_core_end : k_en_end;
 +}
 +
 +constexpr int physical(int mode, int row) noexcept {
-+    if (!mode || row < k_en_end) return row;
++    if (!mode) return row;
++    if (mode == 4) {
++        return row < k_cjk_end ? row : (k_tail + row - k_cjk_end);
++    }
++    if (row < k_en_end) return row;
 +    if (row < k_base) return k_tail + row - k_en_end;
 +    return k_cjk_start + row - k_base;
 +}
@@ -4456,9 +4466,13 @@ index 00000000..18b58bb5
 +    return "TAIL";
 +}
 +
++// hyst_mode:
++//   0 = off (default; immediate raw selection matching orin27/orin28 HYST=0)
++//   1 = full sticky hysteresis (16 clean obs for 2->1, 64 clean zero-miss obs for 1->0)
++//   2 = step-down cap only (cap 2->0 jump to 2->1, no delay on 2->1 and no sticky lock on 1->0)
 +constexpr int select_tier_hysteresis(int current_tier, int pruned_tiers, int obs_count,
 +                                     std::span<const int> tier_misses, int new_non_special_obs,
-+                                     int& clean_down_obs, bool enable_hyst) noexcept {
++                                     int& clean_down_obs, int hyst_mode) noexcept {
 +    int raw = 0;
 +    if (obs_count >= 16) {
 +        for (int t = 0; t < pruned_tiers; ++t) {
@@ -4466,8 +4480,13 @@ index 00000000..18b58bb5
 +            else break;
 +        }
 +    }
-+    if (!enable_hyst) {
++    if (hyst_mode <= 0) {
 +        clean_down_obs = 0;
++        return raw;
++    }
++    if (hyst_mode == 2) {
++        clean_down_obs = 0;
++        if (raw < current_tier && current_tier >= 2) return current_tier - 1;
 +        return raw;
 +    }
 +    if (raw > current_tier) {
@@ -6296,7 +6315,7 @@ index 8cb9d951..d3223f60 100644
                          if (!expect_l2) {
                              SEPPIA_TEST_CHECK(l2_hints_off_reason(cf) != "disabled by profile");
 diff --git a/tests/cpu/models/dflash2.cpp b/tests/cpu/models/dflash2.cpp
-index fb02f5f9..bae7031b 100644
+index fb02f5f9..4c85fc7a 100644
 --- a/tests/cpu/models/dflash2.cpp
 +++ b/tests/cpu/models/dflash2.cpp
 @@ -4,6 +4,7 @@
@@ -6315,7 +6334,7 @@ index fb02f5f9..bae7031b 100644
  #include <array>
  #include <barrier>
  #include <cstddef>
-@@ -987,6 +989,203 @@ void test_concurrent_dflash2_config_and_discovery() {
+@@ -987,6 +989,221 @@ void test_concurrent_dflash2_config_and_discovery() {
      }
  }
  
@@ -6326,6 +6345,8 @@ index fb02f5f9..bae7031b 100644
 +    static_assert(shortlist::k_vocab == 248320);
 +
 +    // Verify mode_for gating
++    SEPPIA_TEST_EQ(shortlist::mode_for(4, 248320, 1ULL, 0, false, false), 4);
++    SEPPIA_TEST_EQ(shortlist::mode_for(5, 248320, 1ULL, 0, false, false), 0);
 +    SEPPIA_TEST_EQ(shortlist::mode_for(3, 248320, 1ULL, 0, false, false), 3);
 +    SEPPIA_TEST_EQ(shortlist::mode_for(2, 248320, 1ULL, 0, false, false), 2);
 +    SEPPIA_TEST_EQ(shortlist::mode_for(1, 248320, 1ULL, 0, false, false), 1);
@@ -6363,8 +6384,21 @@ index fb02f5f9..bae7031b 100644
 +    SEPPIA_TEST_EQ(p3.vocabs[1], 119200);
 +    SEPPIA_TEST_EQ(p3.vocabs[2], 248320);
 +
++    const ShortlistTierPlan p4 = shortlist::plan(4, shortlist::k_vocab, 32);
++    SEPPIA_TEST_EQ(p4.count, 3);
++    SEPPIA_TEST_EQ(p4.vocabs[0], 32768);
++    SEPPIA_TEST_EQ(p4.vocabs[1], 149376);
++    SEPPIA_TEST_EQ(p4.vocabs[2], 248320);
++    // Verify mode 4 covers GAP1 [65536..95711] continuously inside tier 1 static rows
++    SEPPIA_TEST_EQ(shortlist::physical(4, 69905), 69905);
++    SEPPIA_TEST_EQ(shortlist::physical(4, 79750), 79750);
++    SEPPIA_TEST_EQ(shortlist::physical(4, 91689), 91689);
++    SEPPIA_TEST_EQ(shortlist::physical(4, 148351), 148351);
++    SEPPIA_TEST_EQ(shortlist::physical(4, 148352), 247808);
++    SEPPIA_TEST_EQ(shortlist::physical(4, 148863), 248319);
++
 +    // Validate init_map, uniqueness, alignment, static prefix inheritance, observe & valid_hot_ring
-+    for (int mode = 0; mode <= 3; ++mode) {
++    for (int mode = 0; mode <= 4; ++mode) {
 +        const ShortlistTierPlan plan = shortlist::plan(mode, shortlist::k_vocab, 32);
 +        const int pruned_tiers = plan.count - 1;
 +        SEPPIA_TEST_CHECK(pruned_tiers >= 1 && pruned_tiers <= 3);
@@ -6449,27 +6483,27 @@ index fb02f5f9..bae7031b 100644
 +    // Upgrade 0 -> 1 when m0=3 (> 32/16 = 2), m1=0
 +    {
 +        const std::array<int, 2> m = {3, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 1);
 +        SEPPIA_TEST_EQ(clean_down, 0);
 +    }
 +    // 8 consecutive windows where m0 oscillates between 1 and 2 (old code bounced 1->0->1): must stay tier 1
 +    for (int step = 0; step < 16; ++step) {
 +        const std::array<int, 2> m = {(step % 2 == 0) ? 2 : 1, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 8, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 8, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 1);
 +        SEPPIA_TEST_EQ(clean_down, 0);
 +    }
 +    // Even 1 clean window (32 obs with m0=0) followed by 1 miss must NOT drop to tier 0
 +    for (int step = 0; step < 8; ++step) {
 +        const std::array<int, 2> m = {0, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 1);
 +    }
 +    SEPPIA_TEST_EQ(clean_down, 32);
 +    {
 +        const std::array<int, 2> m = {1, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 1);
 +        SEPPIA_TEST_EQ(clean_down, 0);
 +    }
@@ -6477,13 +6511,13 @@ index fb02f5f9..bae7031b 100644
 +    // 2. Step-down from tier 2 must land on tier 1 (never jump 2 -> 0)
 +    {
 +        const std::array<int, 2> m = {3, 3};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 2);
 +    }
 +    // Clean observations for both tier 0 and tier 1 (m0=0, m1=0): after 16 obs, steps 2 -> 1 (not 0!)
 +    for (int step = 0; step < 4; ++step) {
 +        const std::array<int, 2> m = {0, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +    }
 +    SEPPIA_TEST_EQ(tier, 1);
 +    SEPPIA_TEST_EQ(clean_down, 0);
@@ -6491,21 +6525,24 @@ index fb02f5f9..bae7031b 100644
 +    // 3. Sustained pure-English (64 clean obs with m0=0) smoothly steps down 1 -> 0
 +    for (int step = 0; step < 15; ++step) {
 +        const std::array<int, 2> m = {0, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 1);
 +    }
 +    {
 +        const std::array<int, 2> m = {0, 0};
-+        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, true);
++        tier = shortlist::select_tier_hysteresis(tier, 2, 32, m, 4, clean_down, 1);
 +        SEPPIA_TEST_EQ(tier, 0);
 +        SEPPIA_TEST_EQ(clean_down, 0);
 +    }
 +
-+    // 4. Legacy mode (enable_hyst=false) reproduces immediate jump 2 -> 0
++    // 4. Default mode (hyst_mode=0) reproduces immediate jump 2 -> 0; mode=2 caps 2->1 without locking 1->0
 +    {
-+        int legacy_clean = 0;
++        int c0 = 0;
 +        const std::array<int, 2> m = {2, 0};
-+        SEPPIA_TEST_EQ(shortlist::select_tier_hysteresis(2, 2, 32, m, 4, legacy_clean, false), 0);
++        SEPPIA_TEST_EQ(shortlist::select_tier_hysteresis(2, 2, 32, m, 4, c0, 0), 0);
++        int c2 = 0;
++        SEPPIA_TEST_EQ(shortlist::select_tier_hysteresis(2, 2, 32, m, 4, c2, 2), 1);
++        SEPPIA_TEST_EQ(shortlist::select_tier_hysteresis(1, 2, 32, m, 4, c2, 2), 0);
 +    }
 +
 +    // 5. Region labels for diagnostics
@@ -6519,7 +6556,7 @@ index fb02f5f9..bae7031b 100644
  }
  
  int main() {
-@@ -996,6 +1195,8 @@ int main() {
+@@ -996,6 +1213,8 @@ int main() {
          test_codebook_layout_and_vram_policy();
          test_dflash2_discovery_and_suffix_policy();
          test_shortlist_tier_plan_and_compact_q4_policy();
