@@ -1,7 +1,7 @@
 source=https://github.com/sfumato-ai/seppia.git
 commit=2db56b2d330acfe5388029bdbba344bc5858c920
-version=v0.8.3-orin29
-patch_sha256=fd22996f7c75515dd5993b9887ec7a59f4d3d60af2c3a38e4b9804724381ddd7
+version=v0.8.3-orin30
+patch_sha256=7e3a25d8245771e00c823bbc958d2a2722ef7684546e99858be69b3f9e02a923
 target=linux-aarch64-sm87
 container=nvidia/cuda:12.2.2-devel-ubuntu20.04
 license=BUSL-1.1

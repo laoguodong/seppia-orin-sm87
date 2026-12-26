@@ -271,7 +271,7 @@ index f3411d72..b6eb12de 100644
  enum class CtxMode : uint8_t {
      fixed,
 diff --git a/include/seppia/kv.h b/include/seppia/kv.h
-index 41609c40..d612489e 100644
+index 41609c40..f60d2ba2 100644
 --- a/include/seppia/kv.h
 +++ b/include/seppia/kv.h
 @@ -28,7 +28,7 @@ enum class Format : uint8_t {
@@ -292,6 +292,33 @@ index 41609c40..d612489e 100644
  
  inline constexpr std::size_t k_format_count = k_format_names.size();
  
+@@ -192,6 +192,26 @@ constexpr int seal_boundary(int tokens) noexcept {
+     return stage - k_seal_eff_tail_tokens;
+ }
+ 
++#ifdef __CUDACC__
++__host__ __device__
++#endif
++constexpr int seal_pack_block_begin(int tokens) noexcept {
++    constexpr int k_sink_blocks = k_seal_sink_tokens / k_seal_block_tokens;
++    const int b = seal_boundary(tokens) / k_seal_block_tokens;
++    return b > k_sink_blocks ? b : k_sink_blocks;
++}
++
++#ifdef __CUDACC__
++__host__ __device__
++#endif
++constexpr int seal_pack_block_end(int tokens) noexcept {
++    constexpr int k_sink_blocks = k_seal_sink_tokens / k_seal_block_tokens;
++    const int boundary = seal_boundary(tokens);
++    const int delta_hi = tokens - k_seal_distance_tokens + k_seal_block_tokens - 1;
++    const int seal_hi = boundary > delta_hi ? boundary : delta_hi;
++    return seal_hi > k_seal_sink_tokens ? (seal_hi / k_seal_block_tokens) : k_sink_blocks;
++}
++
+ constexpr std::size_t seal_sink_visit_bytes(
+     const ModelConfig& cfg = ModelConfig::inkling2_mini()) noexcept {
+     return static_cast<std::size_t>(cfg.kv_heads) * k_seal_sink_tokens *
 diff --git a/include/seppia/memory_plan.h b/include/seppia/memory_plan.h
 index 69b9d0d1..784be5df 100644
 --- a/include/seppia/memory_plan.h
@@ -1043,10 +1070,20 @@ index 97913918..de4197b1 100644
                            expected_pages,
                        "KvPool::verify_invariants: seal checkpoint page count mismatch");
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
-index e8c02894..ad7203e9 100644
+index e8c02894..decaea72 100644
 --- a/src/engine/loop.cpp
 +++ b/src/engine/loop.cpp
-@@ -733,6 +733,8 @@ void Loop::try_admit_waiting() {
+@@ -443,7 +443,8 @@ void Loop::ensure_sealkv_private_page(ActiveReq& ar) {
+     if (!kv::is_sealed(runtime_.kv_format())) return;
+     if (ar.seq_tokens < kv::k_seal_distance_tokens) return;
+     const int page_tokens = kv_pool_.config().page_tokens;
+-    const int logical_page = (ar.seq_tokens - kv::k_seal_distance_tokens) / page_tokens;
++    const int logical_page =
++        (kv::seal_pack_block_begin(ar.seq_tokens) * kv::k_seal_block_tokens) / page_tokens;
+     const std::vector<int32_t> pages = kv_pool_.slot_pages(ar.slot_id);
+     if (logical_page < 0 || logical_page >= static_cast<int>(pages.size())) return;
+     if (kv_pool_.page_refcount(pages[static_cast<std::size_t>(logical_page)]) <= 1) return;
+@@ -733,6 +734,8 @@ void Loop::try_admit_waiting() {
                  waiting_count_.store(static_cast<int>(waiting_.size()), std::memory_order_release);
              }
          }
@@ -1055,7 +1092,7 @@ index e8c02894..ad7203e9 100644
      }
  }
  
-@@ -746,7 +748,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -746,7 +749,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      if (try_admit_idle_slot0(req, full_tokens)) return true;
  
      const int page_tokens = kv_pool_.config().page_tokens;
@@ -1067,7 +1104,7 @@ index e8c02894..ad7203e9 100644
      bool radix_tier_hit =
          match.page_ids.empty() && match.checkpoint_tail_pages.empty() && match.tier_store_id != 0;
  
-@@ -926,6 +931,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -926,6 +932,7 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
  
      int start_pos = l1_reused;
      tier::Location reuse_location = tier::Location::host_ram;
@@ -1075,7 +1112,7 @@ index e8c02894..ad7203e9 100644
      if (tier_hit.has_value()) {
          tier::PrefixMatch active_hit = *tier_hit;
          const std::vector<int32_t> restore_pids = kv_pool_.slot_pages(slot_id);
-@@ -1017,6 +1023,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -1017,6 +1024,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
                                           match.checkpoint_tail_pages.size()),
                  match.checkpoint_tail_pages);
          }
@@ -1086,7 +1123,7 @@ index e8c02894..ad7203e9 100644
      } else if (start_pos == 0) {
          fence_park_slot(models::SlotRef{slot_id, models::SlotKind::active});
          runtime_.reset_slot(slot_id);
-@@ -1025,7 +1035,16 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -1025,7 +1036,16 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      sync_slot_pages(slot_id);
      spec_gate_.bind_slot(slot_id, req->id);
      slot_guard.spec_bound = true;
@@ -1104,7 +1141,7 @@ index e8c02894..ad7203e9 100644
  
      const std::vector<int32_t> pen_hist =
          plan::resume_penalties(req->prompt_ids, req->committed_gen, req->sampling.repeat_last_n);
-@@ -1037,8 +1056,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
+@@ -1037,8 +1057,10 @@ bool Loop::admit_one(std::shared_ptr<Request> req) {
      ar->all_tokens = std::move(full_tokens);
      ar->target_prefill_tokens = static_cast<int>(ar->all_tokens.size());
      ar->prefill_pos = start_pos;
@@ -1115,7 +1152,7 @@ index e8c02894..ad7203e9 100644
      ar->is_prefilling = true;
  
      if (drafter_ != nullptr && start_pos > 0) {
-@@ -1191,18 +1212,24 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
+@@ -1191,18 +1213,24 @@ Loop::SplitPlan Loop::plan_prefill_split(const ActiveReq& active_req,
      if (split_to_save == 0 && !active_req.req->prefill_notified &&
          batch_spec_.branch_mode == models::BranchMode::checkpointed &&
          batch_spec_.checkpoint_slots > 0) {
@@ -1149,7 +1186,7 @@ index e8c02894..ad7203e9 100644
              }
          }
      }
-@@ -1256,8 +1283,10 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1256,8 +1284,10 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
  
      if (split.split_to_save > 0 && batch_spec_.checkpoint_slots > 0) {
          if (kv::is_sealed(runtime_.kv_format())) {
@@ -1161,7 +1198,7 @@ index e8c02894..ad7203e9 100644
              const KvPoolStats ks = kv_pool_.stats();
              const int evictable_cached =
                  std::max(0, ks.cached_unpinned_pages - ks.active_pinned_checkpoint_pages);
-@@ -1270,9 +1299,17 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1270,9 +1300,17 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
          }
          const std::span<const int32_t> split_prefix(
              active_req.all_tokens.data(), static_cast<std::size_t>(split.split_to_save));
@@ -1180,7 +1217,7 @@ index e8c02894..ad7203e9 100644
          if (ck.is_newly_attached) {
              CheckpointSave save(kv_pool_, ck.checkpoint_slot);
              if (ck.evicted.has_value()) {
-@@ -1293,9 +1330,19 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
+@@ -1293,9 +1331,19 @@ void Loop::finish_prefill_slot(ActiveReq& active_req, const SplitPlan& split,
              fence_park_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint});
              runtime_.copy_slot(models::SlotRef{ck.checkpoint_slot, models::SlotKind::checkpoint},
                                 models::SlotRef{active_req.slot_id, models::SlotKind::active});
@@ -1200,7 +1237,7 @@ index e8c02894..ad7203e9 100644
              save.commit();
          }
          if (ck.checkpoint_slot >= 0) {
-@@ -1430,6 +1477,12 @@ void Loop::step_prefill(ActiveReq& ar) {
+@@ -1430,6 +1478,12 @@ void Loop::step_prefill(ActiveReq& ar) {
          return;
      }
  
@@ -1267,6 +1304,72 @@ index 443b6f70..9ee069ad 100644
      const int max_cluster =
          (cc >= 90 && in.has_cluster_attr) ? std::max(1, in.max_potential_cluster_size) : 1;
      facts.max_cluster_size = max_cluster;
+diff --git a/src/kernels/attn/gqa_pack_paged.cu b/src/kernels/attn/gqa_pack_paged.cu
+index 0e3e9fad..28781d8c 100644
+--- a/src/kernels/attn/gqa_pack_paged.cu
++++ b/src/kernels/attn/gqa_pack_paged.cu
+@@ -633,11 +633,8 @@ gqa_seal_step_slots_kernel(GqaSealStepSlots args, int kv_base, uint32_t zero_opa
+         return;
+     }
+ 
+-    constexpr int k_sink_blocks = k_seal_sink >> 4;
+-    const int raw_old_b = kv::seal_boundary(s.seq_tokens) >> 4;
+-    const int raw_new_b = kv::seal_boundary(s.seq_tokens + acc) >> 4;
+-    const int old_b = raw_old_b > k_sink_blocks ? raw_old_b : k_sink_blocks;
+-    const int new_b = raw_new_b > k_sink_blocks ? raw_new_b : k_sink_blocks;
++    const int old_b = kv::seal_pack_block_begin(s.seq_tokens);
++    const int new_b = kv::seal_pack_block_end(s.seq_tokens + acc);
+     if (new_b <= old_b) {
+         pdl_launch_dependents();
+         return;
+@@ -728,13 +725,9 @@ void run_gqa_pack_kv_paged_hd(const GqaPackKvPaged& args, int64_t ks, int64_t vs
+     SEPPIA_CHECK(kv::is_sealed(args.format) && args.aux_cache && args.k_sink && args.v_sink &&
+                      args.k_win && args.v_win,
+                  "attn::gqa_pack_kv_paged: invalid sealed arguments");
+-    constexpr int64_t k_sink_blocks = k_seal_sink >> 4;
+-    const int64_t old_b =
+-        std::max<int64_t>(k_sink_blocks, kv::seal_boundary(static_cast<int>(args.pos0)) >> 4);
++    const int64_t old_b = kv::seal_pack_block_begin(static_cast<int>(args.pos0));
+     const int64_t n_end = args.pos0 + args.tokens;
+-    const int64_t seal_hi = std::max<int64_t>(kv::seal_boundary(static_cast<int>(n_end)),
+-                                              n_end - k_seal_delta + k_seal_blk - 1);
+-    const int64_t new_b = std::max<int64_t>(k_sink_blocks, seal_hi >> 4);
++    const int64_t new_b = kv::seal_pack_block_end(static_cast<int>(n_end));
+     const int n_blocks = new_b > old_b ? static_cast<int>(new_b - old_b) : 0;
+ 
+     if (n_blocks > 0) {
+diff --git a/src/kernels/attn/pack_paged.cu b/src/kernels/attn/pack_paged.cu
+index e6ee6fca..13616b13 100644
+--- a/src/kernels/attn/pack_paged.cu
++++ b/src/kernels/attn/pack_paged.cu
+@@ -273,11 +273,8 @@ seal_step_slots_kernel(SealStepSlots args, int kv_base, uint32_t zero_opaque) {
+         pdl_launch_dependents();
+         return;
+     }
+-    constexpr int k_sink_blocks = k_seal_sink >> 4;
+-    const int raw_old_b = kv::seal_boundary(s.seq_tokens) >> 4;
+-    const int raw_new_b = kv::seal_boundary(s.seq_tokens + acc) >> 4;
+-    const int old_b = raw_old_b > k_sink_blocks ? raw_old_b : k_sink_blocks;
+-    const int new_b = raw_new_b > k_sink_blocks ? raw_new_b : k_sink_blocks;
++    const int old_b = kv::seal_pack_block_begin(s.seq_tokens);
++    const int new_b = kv::seal_pack_block_end(s.seq_tokens + acc);
+     if (new_b <= old_b) {
+         pdl_launch_dependents();
+         return;
+@@ -601,11 +598,8 @@ void pack_kv_paged_impl(const PackKvPaged& args, Stream stream) {
+     const int64_t as = args.aux_page_stride_bytes > 0
+                            ? args.aux_page_stride_bytes
+                            : static_cast<int64_t>(kv::aux_bytes(args.format, k_pg_page));
+-    constexpr int64_t k_sink_blocks = k_seal_sink >> 4;
+-    const int64_t old_b =
+-        std::max<int64_t>(k_sink_blocks, kv::seal_boundary(static_cast<int>(args.pos0)) >> 4);
+-    const int64_t new_b = std::max<int64_t>(
+-        k_sink_blocks, kv::seal_boundary(static_cast<int>(args.pos0 + args.tokens)) >> 4);
++    const int64_t old_b = kv::seal_pack_block_begin(static_cast<int>(args.pos0));
++    const int64_t new_b = kv::seal_pack_block_end(static_cast<int>(args.pos0 + args.tokens));
+     const int n_blocks = new_b > old_b ? static_cast<int>(new_b - old_b) : 0;
+     if (n_blocks > 0) {
+         const int kb = (args.format == kv::Format::seal4 || args.format == kv::Format::seal42)
 diff --git a/src/kernels/common/s8tc_moe_layout.h b/src/kernels/common/s8tc_moe_layout.h
 index 456a66e8..b6f8bdc4 100644
 --- a/src/kernels/common/s8tc_moe_layout.h
@@ -6668,6 +6771,43 @@ index e4fddee7..29ebe09a 100644
  
      const Json tool_msgs = Json::array({
          {{"role", "user"}, {"content", "Check weather in Rome"}},
+diff --git a/tests/cpu/weights/kv_math.cpp b/tests/cpu/weights/kv_math.cpp
+index 00cfb190..249c4d03 100644
+--- a/tests/cpu/weights/kv_math.cpp
++++ b/tests/cpu/weights/kv_math.cpp
+@@ -284,6 +284,32 @@ void test_sealkv_boundary_invariants() {
+                 }
+             }
+         }
++        constexpr int k_sink_blocks = k_sink / k_blk;
++        const int b_begin = kv::seal_pack_block_begin(p0);
++        SEPPIA_TEST_CHECK(b_begin >= k_sink_blocks);
++        for (int acc : {1, 4, 8, 16, 20, 32, 64, 128}) {
++            const int p_next = p0 + acc;
++            const int b_end = kv::seal_pack_block_end(p_next);
++            SEPPIA_TEST_CHECK(b_end >= k_sink_blocks);
++            SEPPIA_TEST_CHECK(b_end * k_blk >= kv::seal_boundary(p_next));
++            if (p_next - k_dist >= k_sink) {
++                const int solo_t = p_next - k_dist;
++                const int solo_b = solo_t / k_blk;
++                const int solo_slot = solo_t % k_blk;
++                if (solo_slot > 0) {
++                    SEPPIA_TEST_CHECK(b_end > solo_b);
++                } else {
++                    SEPPIA_TEST_CHECK(b_end >= solo_b);
++                }
++            }
++            if (b_end > b_begin) {
++                const int min_tok = b_begin * k_blk;
++                const int max_tok = b_end * k_blk - 1;
++                SEPPIA_TEST_CHECK(min_tok >= k_sink);
++                SEPPIA_TEST_CHECK(min_tok >= p0 - k_ring);
++                SEPPIA_TEST_CHECK(max_tok < p0);
++            }
++        }
+     }
+ }
+ 
 diff --git a/tests/cpu/weights/policy.cpp b/tests/cpu/weights/policy.cpp
 index 0ab68188..6aea15a3 100644
 --- a/tests/cpu/weights/policy.cpp
