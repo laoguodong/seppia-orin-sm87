@@ -39,6 +39,25 @@
 > 同机实测明细（`v0.8.3-orin2` 默认 `seg3 + HYST=0`）：`ZH_WARM 75.1`、`CODE_WARM 135.5`、`AGENT_JSON 135.5`、`MATH_WARM 132.9`、`PREFILL_4K 2141.8 / 59.2`、`VISION_QA 145.9 / 168.8 / 169.0`、`LONG_2048 58.0`（`35.96ms/rnd`）。
 > PR #623 专项长代码验证（`temp=0, seed=42, max_tokens=640`，跨 368-token 边界）：Solo 连续 2 次输出逐字节完全一致（`122.0 / 127.3 tok/s`，`sha=6fec8c4277507766`，`exact_eq=True`，`garble=[]`）；并发 `Batch=2 → Solo` 切回探测 `640` tokens（`125.2 tok/s`，`accept=4.12/rnd`，`garble=[]`）零乱码、零崩溃。
 
+### 消融实验归档：Tree-DFlash2（`SEPPIA_DFLASH2_TREE=1` vs `0`）
+
+`v0.8.3-orin2` 已完整支持 `--ple-io direct` 下的树状验证（`Tree-DFlash2`，Quant Mind DFlash2 含完整 `candidate_selector` 码本，`selector_rank=256`、`selector_top_k=16`）。但在 Orin 16-SM / 205 GB/s 同二进制（SHA-256 `c31d0fad...`）1-to-1 A/B 实测中，**开启 `SEPPIA_DFLASH2_TREE=1` 全面劣化，必须保持默认 `SEPPIA_DFLASH2_TREE=0`**：
+
+| 场景 / 指标 | **`TREE=0`（默认线性）** | `TREE=1`（`Tree-DFlash2`） | 差值 |
+|---|---:|---:|---|
+| Core 5 场景均速（tok/s） | **107.66** | 97.11 | **-10.55（-9.8%）** |
+| Core 6 场景均速（含 `LONG_2048`，tok/s） | **99.39** | 90.75 | **-8.64（-8.7%）** |
+| 5 题多场景均速（`ZH_WARM/TECH/PROSE/EN_MIX/LONG_512`） | **80.02** | 76.71 | **-3.31（-4.1%）** |
+| `ZH_COLD` / `ZH_WARM`（256） | 71.6 / 75.1（`acc 1.03`） | 68.0 / 76.0（`acc 1.40`） | `+4.58 ~ +6.98 ms/rnd` |
+| `CODE_WARM`（256） | **135.5**（`acc 3.62`） | 116.5（`acc 3.31`） | **-19.0**（`acc -0.31`） |
+| `AGENT_JSON` | **135.5**（345t 裸 JSON） | 118.8（350t `fenced=True`） | **-16.7**（格式退化） |
+| `MATH_WARM`（384） | **132.9**（`acc 3.77`） | 124.3（`acc 3.55`） | **-8.6**（`acc -0.22`） |
+| `PREFILL_4K`（decode） | **59.2**（`34.48ms/rnd`） | 50.1（`45.90ms/rnd`） | **-9.1**（`+11.42ms/rnd`） |
+| `LONG_2048`（`t=0.3`） | 58.0（`35.96ms/rnd`） | 59.0（`40.79ms/rnd`） | `+1.0`（`+4.83ms/rnd`） |
+| `POST_LONG nvmap_used` / `MemAvailable` | **25,963,464K / 2.167 GiB** | 26,102,792K / **1.979 GiB** | **+136.1 MiB / 跌破 `2.1 GiB` 红线** |
+
+> 结论：在 Orin 16-SM 上，树状验证的接受长度增益（`+0.24 ~ +0.37`）远不足以抵消单轮验证耗时暴涨（`+4.2 ~ +11.4 ms/rnd`），在高接受率代码/数学/JSON 上反而降低有效接受长度，且 `mega_graph` 额外捕获导致统一内存跌破 `2.1 GiB`。Orin 默认永久锁定 `SEPPIA_DFLASH2_TREE=0`。
+
 ---
 
 ## `v0.8.3` 核心优化与修复详解
@@ -78,6 +97,7 @@
 |---|---:|---|---|
 | `SEPPIA_DFLASH2_SEGMENTS` | `3` | Qwen4 248K CJK 分段词表（`seg3: 32768/119200/248320, q4=118688`） | `0`（回退 `prefix`）、`4`（覆盖 `GAP1`，`q4=148864`） |
 | `SEPPIA_DFLASH2_SEG_HYST` | `0` | 分段词表切档滞回模式（`0` 无滞回延迟，实测最优） | `1`（滞回防抖）、`2`（仅限步降级） |
+| `SEPPIA_DFLASH2_TREE` | `0` | 线性验证模式（Orin 16-SM 上 `1` 慢 9.8% 且内存跌破 `2.1 GiB`） | **不建议开启 `1`** |
 | `SEPPIA_DIRECT_IO_BATCH` | `128` | Direct-PLE `io_uring` 批量提交上限 | `64`（保守批量） |
 | `SEPPIA_ORIN_M1_PLANE012` | `1` | 开启 `m=1` `pruned_unembed` 三平面融合（`pass1_plane012`） | `0`（回退 2-plane） |
 | `SEPPIA_ORIN_IQ4_UP` | `3` | 开启 IQ4_XS MoE 线程束共享输入 + 整数归约优化 | `0`（关闭） |
@@ -123,7 +143,7 @@ sha256sum -c SHA256SUMS.txt
    ```sh
    --ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M
    ```
-   > `v0.8.3-orin2` 已内置 `SEPPIA_DFLASH2_SEGMENTS=3`、`SEPPIA_DFLASH2_SEG_HYST=0`、`SEPPIA_DIRECT_IO_BATCH=128`、`SEPPIA_ORIN_IQ4_UP=3` 与 `SEPPIA_ORIN_M1_PLANE012=1` 默认值，使用 `--ple-cache 512M` 可在 32 GB Orin（`Swap=0`）上维持 `2.16+ GiB` 长文可用内存。**切勿在同一台 32 GB Orin 上并发启动两个模型实例。**
+   > `v0.8.3-orin2` 已内置 `SEPPIA_DFLASH2_SEGMENTS=3`、`SEPPIA_DFLASH2_SEG_HYST=0`、`SEPPIA_DFLASH2_TREE=0`、`SEPPIA_DIRECT_IO_BATCH=128`、`SEPPIA_ORIN_IQ4_UP=3` 与 `SEPPIA_ORIN_M1_PLANE012=1` 默认值，使用 `--ple-cache 512M` 可在 32 GB Orin（`Swap=0`）上维持 `2.16+ GiB` 长文可用内存。**切勿在同一台 32 GB Orin 上并发启动两个模型实例。**
 4. 启动验收检查：
    - 日志包含 `shortlist=seg3(32768/119200/248320, q4=118688)`、`pruned_unembed=on` 与 `ckpt_slots=4/29`；
    - 健康检查接口 `GET /health` 返回 `200 ok`；
