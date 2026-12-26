@@ -4400,6 +4400,229 @@ index 09f1aad5..461c4375 100644
              auto victim = std::min_element(entries.begin(), entries.end(),
                                             [](const auto& a, const auto& b) {
                                                 return a.last_use < b.last_use;
+diff --git a/src/models/common/host_table.cpp b/src/models/common/host_table.cpp
+index cbf3c586..44d14007 100644
+--- a/src/models/common/host_table.cpp
++++ b/src/models/common/host_table.cpp
+@@ -23,7 +23,30 @@ constexpr std::size_t k_auto_cache_min_bytes = std::size_t{64} << 20;
+ constexpr std::size_t k_min_cache_slots = 1024;
+ constexpr std::size_t k_cache_ways = 8;
+ constexpr std::size_t k_cache_shards = 64;
++#ifdef _WIN32
+ constexpr std::size_t k_direct_batch_max_ops = 64;
++#else
++constexpr std::size_t k_direct_batch_max_ops = 128;
++#endif
++constexpr uint32_t k_lru_order_mask = 0x00FFFFFFu;
++constexpr uint32_t k_slru_max_protected = 6u;
++constexpr uint32_t k_slru_probation_pos = 6u;
++
++std::size_t direct_batch_ops_limit() noexcept {
++    static const std::size_t limit = []() -> std::size_t {
++        const int req = env::integer_or("SEPPIA_DIRECT_IO_BATCH",
++                                        static_cast<int>(k_direct_batch_max_ops));
++        if (req == 16 || req == 32) return static_cast<std::size_t>(req);
++        if (req == 128) return k_direct_batch_max_ops;
++        return 64;
++    }();
++    return limit;
++}
++
++bool ple_cache_slru_enabled() noexcept {
++    static const bool enabled = env::integer_or("SEPPIA_PLE_CACHE_SLRU", 1) != 0;
++    return enabled;
++}
+ constexpr std::size_t k_direct_coalesce_max_bytes = std::size_t{64} << 10;
+ constexpr double k_mib_bytes = 1048576.0;
+ 
+@@ -203,6 +226,7 @@ struct HostTable::RamCache {
+     std::size_t val_bytes = 0;
+     std::size_t set_count = 0;
+     std::size_t slot_count = 0;
++    bool slru = true;
+     std::atomic<uint64_t> hits{0};
+     std::atomic<uint64_t> misses{0};
+     std::atomic<uint64_t> dedup_hits{0};
+@@ -229,19 +253,70 @@ struct HostTable::RamCache {
+         (0u << 0) | (1u << 3) | (2u << 6) | (3u << 9) |
+         (4u << 12) | (5u << 15) | (6u << 18) | (7u << 21);
+ 
+-    static uint32_t promote_way(uint32_t order, uint32_t way) noexcept {
++    static uint32_t popcount8(uint32_t mask) noexcept {
++        uint32_t c = 0u;
++        for (uint32_t m = mask & 0xFFu; m != 0u; m &= (m - 1u)) ++c;
++        return c;
++    }
++
++    static uint32_t promote_way(uint32_t order24, uint32_t way) noexcept {
+         uint32_t out = way;
+-        uint32_t shift = 3;
++        uint32_t shift = 3u;
+         for (uint32_t pos = 0; pos < k_cache_ways; ++pos) {
+-            const uint32_t w = (order >> (pos * 3)) & 7u;
++            const uint32_t w = (order24 >> (pos * 3u)) & 7u;
+             if (w != way) {
+                 out |= (w << shift);
+-                shift += 3;
++                shift += 3u;
+             }
+         }
+         return out;
+     }
+ 
++    static uint32_t move_way_to_pos(uint32_t order24, uint32_t way, uint32_t target_pos) noexcept {
++        uint32_t out = 0u;
++        uint32_t dst_pos = 0u;
++        for (uint32_t pos = 0; pos < k_cache_ways; ++pos) {
++            if (dst_pos == target_pos) {
++                out |= (way << (dst_pos * 3u));
++                ++dst_pos;
++            }
++            const uint32_t w = (order24 >> (pos * 3u)) & 7u;
++            if (w != way) {
++                out |= (w << (dst_pos * 3u));
++                ++dst_pos;
++            }
++        }
++        if (dst_pos == target_pos) {
++            out |= (way << (dst_pos * 3u));
++        }
++        return out;
++    }
++
++    static uint32_t cap_protected_mask(uint32_t order24, uint32_t prot_mask) noexcept {
++        prot_mask &= 0xFFu;
++        while (popcount8(prot_mask) > k_slru_max_protected) {
++            bool cleared = false;
++            for (int pos = static_cast<int>(k_cache_ways) - 1; pos >= 0; --pos) {
++                const uint32_t w = (order24 >> (static_cast<uint32_t>(pos) * 3u)) & 7u;
++                if ((prot_mask & (1u << w)) != 0u) {
++                    prot_mask &= ~(1u << w);
++                    cleared = true;
++                    break;
++                }
++            }
++            if (!cleared) break;
++        }
++        return prot_mask;
++    }
++
++    static uint32_t select_slru_victim(uint32_t order24, uint32_t prot_mask) noexcept {
++        for (int pos = static_cast<int>(k_cache_ways) - 1; pos >= 0; --pos) {
++            const uint32_t w = (order24 >> (static_cast<uint32_t>(pos) * 3u)) & 7u;
++            if ((prot_mask & (1u << w)) == 0u) return w;
++        }
++        return (order24 >> ((k_cache_ways - 1u) * 3u)) & 7u;
++    }
++
+     std::size_t set_of(uint64_t row_id) const noexcept {
+         const uint64_t h = math::splitmix64(row_id);
+         return static_cast<std::size_t>(h % set_count);
+@@ -255,7 +330,16 @@ struct HostTable::RamCache {
+         const uint32_t want = static_cast<uint32_t>(row_id) + 1u;
+         for (std::size_t w = 0; w < k_cache_ways; ++w) {
+             if (tags[base + w] == want) {
+-                set_lru[set] = promote_way(set_lru[set], static_cast<uint32_t>(w));
++                const uint32_t entry = set_lru[set];
++                const uint32_t way = static_cast<uint32_t>(w);
++                const uint32_t order24 = promote_way(entry & k_lru_order_mask, way);
++                if (slru) {
++                    const uint32_t prot =
++                        cap_protected_mask(order24, ((entry >> 24u) & 0xFFu) | (1u << way));
++                    set_lru[set] = (prot << 24u) | order24;
++                } else {
++                    set_lru[set] = order24;
++                }
+                 if (dst != nullptr) {
+                     std::memcpy(dst, vals + (base + w) * rb, rb);
+                 }
+@@ -265,22 +349,47 @@ struct HostTable::RamCache {
+         return false;
+     }
+ 
+-    void insert_set(uint64_t row_id, std::size_t rb, const std::byte* src) noexcept {
++    void insert_set(uint64_t row_id, std::size_t rb, const std::byte* src,
++                    bool promote_hot = false) noexcept {
+         const std::size_t set = set_of(row_id);
+         ShardLock& lk_obj = shards[set & (k_cache_shards - 1)];
+         std::lock_guard<std::mutex> lk(lk_obj.mu);
+         const std::size_t base = set * k_cache_ways;
+         const uint32_t want = static_cast<uint32_t>(row_id) + 1u;
+-        uint32_t victim = (set_lru[set] >> ((k_cache_ways - 1) * 3)) & 7u;
++        const uint32_t entry = set_lru[set];
++        const uint32_t order24 = entry & k_lru_order_mask;
++        uint32_t prot = (entry >> 24u) & 0xFFu;
++
++        bool found_existing = false;
++        bool found_empty = false;
++        uint32_t victim = slru ? select_slru_victim(order24, prot)
++                               : ((order24 >> ((k_cache_ways - 1u) * 3u)) & 7u);
+         for (std::size_t w = 0; w < k_cache_ways; ++w) {
+-            if (tags[base + w] == want || tags[base + w] == 0u) {
++            if (tags[base + w] == want) {
+                 victim = static_cast<uint32_t>(w);
++                found_existing = true;
+                 break;
+             }
++            if (!found_empty && tags[base + w] == 0u) {
++                victim = static_cast<uint32_t>(w);
++                found_empty = true;
++            }
+         }
+         std::memcpy(vals + (base + victim) * rb, src, rb);
+         tags[base + victim] = want;
+-        set_lru[set] = promote_way(set_lru[set], victim);
++        if (!slru) {
++            set_lru[set] = promote_way(order24, victim);
++            return;
++        }
++        if (found_existing || promote_hot) {
++            const uint32_t next_order = promote_way(order24, victim);
++            prot = cap_protected_mask(next_order, prot | (1u << victim));
++            set_lru[set] = (prot << 24u) | next_order;
++        } else {
++            prot &= ~(1u << victim);
++            const uint32_t next_order = move_way_to_pos(order24, victim, k_slru_probation_pos);
++            set_lru[set] = (prot << 24u) | next_order;
++        }
+     }
+ };
+ 
+@@ -475,6 +584,7 @@ bool HostTable::enable_direct_io(std::size_t cache_bytes, const char* alloc_fail
+                     cache->set_lru.assign(sets, RamCache::k_init_lru);
+                     cache->set_count = sets;
+                     cache->slot_count = slots;
++                    cache->slru = ple_cache_slru_enabled();
+                 } catch (...) {
+                     cache->free_storage();
+                     perf::state().note(alloc_fail_note,
+@@ -639,6 +749,7 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+ 
+     const std::size_t max_align =
+         max_direct_align_bytes_ > 0 ? max_direct_align_bytes_ : k_direct_fallback_align_bytes;
++    const std::size_t batch_cap = direct_batch_ops_limit();
+     std::array<std::size_t, k_direct_batch_max_ops> op_slab_offs{};
+     uint64_t local_reads = 0;
+ 
+@@ -674,7 +785,7 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+                     continue;
+                 }
+             }
+-            if (scratch.ops.size() == k_direct_batch_max_ops) break;
++            if (scratch.ops.size() == batch_cap) break;
+             slab_cursor = math::align_up(slab_cursor, align);
+             const std::size_t op_off = slab_cursor;
+             op_slab_offs[scratch.ops.size()] = op_off;
+@@ -704,7 +815,8 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+         if (cached) {
+             for (std::size_t u = chunk_begin; u < chunk_end; ++u) {
+                 const UniqueDirectMiss& um = scratch.unique[u];
+-                ram_cache_->insert_set(um.row_id, rb, slab + um.slab_offset);
++                ram_cache_->insert_set(um.row_id, rb, slab + um.slab_offset,
++                                       (um.miss_end - um.miss_begin) >= 2);
+             }
+         }
+     }
 diff --git a/src/models/common/model.h b/src/models/common/model.h
 index e146f702..95671160 100644
 --- a/src/models/common/model.h
@@ -6771,6 +6994,136 @@ index e4fddee7..29ebe09a 100644
  
      const Json tool_msgs = Json::array({
          {{"role", "user"}, {"content", "Check weather in Rome"}},
+diff --git a/tests/cpu/models/qwen4_ple.cpp b/tests/cpu/models/qwen4_ple.cpp
+index cab82ae8..f69fa21e 100644
+--- a/tests/cpu/models/qwen4_ple.cpp
++++ b/tests/cpu/models/qwen4_ple.cpp
+@@ -1,4 +1,5 @@
+ #include "core/checkpoint.h"
++#include "core/math.h"
+ #include "core/safetensors.h"
+ #include "gguf_writer.h"
+ #include "models/qwen4/ple.h"
+@@ -314,6 +315,112 @@ void test_ple_io_modes_cache_clamp_and_prefetch_tsan() {
+     SEPPIA_TEST_EQ(failures.load(), 0);
+ }
+ 
++
++void test_ple_slru_scan_resistance_and_wide_batch() {
++    test::TempDir tmp("seppia_qwen4_ple_slru");
++    constexpr int k_head_dim = 128;
++    constexpr int k_rows = 4096;
++    const std::size_t row_bytes = static_cast<std::size_t>(k_head_dim) * sizeof(uint16_t);
++    std::vector<std::byte> payload(row_bytes * static_cast<std::size_t>(k_rows));
++    for (std::size_t r = 0; r < static_cast<std::size_t>(k_rows); ++r) {
++        for (std::size_t b = 0; b < row_bytes; ++b) {
++            payload[r * row_bytes + b] = static_cast<std::byte>(((r * 131u) ^ (b * 17u + 3u)) & 0xFFu);
++        }
++    }
++
++    const std::filesystem::path st_path = tmp.child("ple_slru.safetensors");
++    const std::vector<safetensors::WriteTensor> st = {
++        {"model.language_model.layers.0.ple.ple_embedding.ngram_embedding.weight",
++         weights::Storage::bf16, {k_rows, k_head_dim}, payload},
++    };
++    safetensors::write_file(st_path, st);
++
++    q4::PleParams pp{};
++    pp.layer_idx = 0;
++    pp.ngram_size = 3;
++    pp.heads_per_ngram = 4;
++    pp.n_heads = 8;
++    pp.embed_dim = 8 * k_head_dim;
++    pp.head_dim = k_head_dim;
++    pp.conv_k = 4;
++    pp.total_rows = k_rows;
++
++    const checkpoint::Bundle bundle(st_path);
++    q4::PleHostTable dir_tbl;
++    SEPPIA_TEST_CHECK(dir_tbl.load_from_bundle(pp, bundle, false));
++    // Allocate exactly 1024 slots (128 sets * 8 ways).
++    const std::size_t cache_bytes = std::size_t{1024} * (row_bytes + sizeof(uint32_t));
++    (void)dir_tbl.enable_direct_io(cache_bytes);
++    SEPPIA_TEST_EQ(dir_tbl.ram_cache_slots(), std::size_t{1024});
++    const std::size_t set_count = dir_tbl.ram_cache_slots() / 8u;
++
++    // Collect rows that all collide in set 0.
++    std::vector<int32_t> set0_rows;
++    for (int32_t r = 0; r < k_rows && set0_rows.size() < 28; ++r) {
++        if ((math::splitmix64(static_cast<uint64_t>(r)) % set_count) == 0u) {
++            set0_rows.push_back(r);
++        }
++    }
++    SEPPIA_TEST_CHECK(set0_rows.size() >= 28);
++
++    std::vector<int32_t> hot6(set0_rows.begin(), set0_rows.begin() + 6);
++    std::vector<int32_t> cold_scan(set0_rows.begin() + 6, set0_rows.begin() + 26);
++    const int32_t dup_hot = set0_rows[26];
++    const int32_t two_hit_hot = set0_rows[27];
++
++    auto check_rows = [&](const std::vector<int32_t>& ids) {
++        std::vector<std::byte> got(ids.size() * row_bytes);
++        dir_tbl.gather_rows_raw(ids, got.data());
++        for (std::size_t i = 0; i < ids.size(); ++i) {
++            const std::size_t r = static_cast<std::size_t>(ids[i]);
++            SEPPIA_TEST_EQ(std::memcmp(got.data() + i * row_bytes,
++                                       payload.data() + r * row_bytes, row_bytes), 0);
++        }
++    };
++
++    // 1. Warm hot6 twice so all 6 are promoted to the SLRU protected segment.
++    check_rows(hot6);
++    check_rows(hot6);
++    const auto after_warm = dir_tbl.cache_stats();
++    SEPPIA_TEST_EQ(after_warm.hits, uint64_t{6});
++    SEPPIA_TEST_EQ(after_warm.misses, uint64_t{6});
++
++    // 2. Stream 20 one-shot cold rows colliding into set 0 (simulates long prefill scan).
++    check_rows(cold_scan);
++
++    // 3. Re-probe hot6: all 6 protected rows must survive the scan with 0 misses.
++    const auto before_reprobe = dir_tbl.cache_stats();
++    check_rows(hot6);
++    const auto after_reprobe = dir_tbl.cache_stats();
++    SEPPIA_TEST_EQ(after_reprobe.hits - before_reprobe.hits, uint64_t{6});
++    SEPPIA_TEST_EQ(after_reprobe.misses - before_reprobe.misses, uint64_t{0});
++
++    // 4. In-batch duplicate promotion: dup_hot appears twice in one gather, survives cold scan.
++    check_rows({dup_hot, dup_hot});
++    check_rows(std::vector<int32_t>(cold_scan.begin(), cold_scan.begin() + 10));
++    const auto before_dup = dir_tbl.cache_stats();
++    check_rows({dup_hot});
++    const auto after_dup = dir_tbl.cache_stats();
++    SEPPIA_TEST_EQ(after_dup.hits - before_dup.hits, uint64_t{1});
++    SEPPIA_TEST_EQ(after_dup.misses - before_dup.misses, uint64_t{0});
++
++    // 5. Two-hit promotion across separate gathers survives subsequent cold scan.
++    check_rows({two_hit_hot});
++    check_rows({two_hit_hot});
++    check_rows(std::vector<int32_t>(cold_scan.begin() + 10, cold_scan.begin() + 20));
++    const auto before_2hit = dir_tbl.cache_stats();
++    check_rows({two_hit_hot});
++    const auto after_2hit = dir_tbl.cache_stats();
++    SEPPIA_TEST_EQ(after_2hit.hits - before_2hit.hits, uint64_t{1});
++    SEPPIA_TEST_EQ(after_2hit.misses - before_2hit.misses, uint64_t{0});
++
++    // 6. Wide batch (> 64 unique 4 KiB-separated rows, e.g. 128 rows) gathers exact bytes.
++    std::vector<int32_t> wide128;
++    wide128.reserve(128);
++    for (int32_t i = 0; i < 128; ++i) wide128.push_back(i * 31);
++    check_rows(wide128);
++}
++
+ }  // namespace
+ 
+ int main() {
+@@ -323,5 +430,6 @@ int main() {
+         test_ple_hash_tree_parents_eos_image_and_corrupt_guards();
+         test_ple_from_bundle_and_load_reject_corrupt_metadata();
+         test_ple_io_modes_cache_clamp_and_prefetch_tsan();
++        test_ple_slru_scan_resistance_and_wide_batch();
+     });
+ }
 diff --git a/tests/cpu/weights/kv_math.cpp b/tests/cpu/weights/kv_math.cpp
 index 00cfb190..249c4d03 100644
 --- a/tests/cpu/weights/kv_math.cpp
