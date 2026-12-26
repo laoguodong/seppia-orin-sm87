@@ -7608,7 +7608,7 @@ index e4fddee7..29ebe09a 100644
      const Json tool_msgs = Json::array({
          {{"role", "user"}, {"content", "Check weather in Rome"}},
 diff --git a/tests/cpu/models/qwen4_ple.cpp b/tests/cpu/models/qwen4_ple.cpp
-index cab82ae8..e1499d5f 100644
+index cab82ae8..6b534f43 100644
 --- a/tests/cpu/models/qwen4_ple.cpp
 +++ b/tests/cpu/models/qwen4_ple.cpp
 @@ -1,4 +1,5 @@
@@ -7728,16 +7728,16 @@ index cab82ae8..e1499d5f 100644
 +
 +    // 7. Verify extended Direct-PLE observability telemetry counters.
 +    const auto final_st = dir_tbl.cache_stats();
-+    SEPPIA_TEST_TRUE(final_st.slru);
-+    SEPPIA_TEST_TRUE(final_st.bytes_read > uint64_t{0});
-+    SEPPIA_TEST_TRUE(final_st.evictions > uint64_t{0});
-+    SEPPIA_TEST_TRUE(final_st.protected_hits >= uint64_t{6});
-+    SEPPIA_TEST_TRUE(final_st.probation_hits >= uint64_t{6});
-+    SEPPIA_TEST_TRUE(final_st.promotions >= uint64_t{8});
-+    SEPPIA_TEST_TRUE(final_st.demotions >= uint64_t{2});
-+    SEPPIA_TEST_TRUE(final_st.direct_batch_submits > uint64_t{0});
-+    SEPPIA_TEST_TRUE(final_st.direct_batch_ops >= final_st.disk_reads);
-+    SEPPIA_TEST_TRUE(final_st.direct_batch_max >= uint64_t{64});
++    SEPPIA_TEST_CHECK(final_st.slru);
++    SEPPIA_TEST_CHECK(final_st.bytes_read > uint64_t{0});
++    SEPPIA_TEST_CHECK(final_st.evictions > uint64_t{0});
++    SEPPIA_TEST_CHECK(final_st.protected_hits >= uint64_t{6});
++    SEPPIA_TEST_CHECK(final_st.probation_hits >= uint64_t{6});
++    SEPPIA_TEST_CHECK(final_st.promotions >= uint64_t{8});
++    SEPPIA_TEST_CHECK(final_st.demotions >= uint64_t{2});
++    SEPPIA_TEST_CHECK(final_st.direct_batch_submits > uint64_t{0});
++    SEPPIA_TEST_CHECK(final_st.direct_batch_ops >= final_st.disk_reads);
++    SEPPIA_TEST_CHECK(final_st.direct_batch_max >= uint64_t{64});
 +}
 +
  }  // namespace
