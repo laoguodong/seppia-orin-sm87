@@ -14,10 +14,10 @@
 ## 核心特性（`v0.8.3-orin4`）
 
 - **单卡 32 GB 跑满 Qwen4-35B-A3B 全栈**：`IQ4_XS` 主模型 + `DFlash2` 投机草稿（自动混合精度 `int8/int4`）+ `256K SealKV (seal4)` + `Direct-PLE (Q8_0)` + `Vision (int4)`，长文压测后仍保留 **`2.21 GiB`** 可用内存且 **`evict=0`**。
-- **Hybrid Suffix 智能门槛（`orin4` 新增默认 `MIN_LEN=10`）**：精准过滤 `ml=7/8` 短后缀对 JSON 键名与代码结构的误抢占，在 100% 字节无损下同步拉升 **`AGENT_JSON` `+4.9 tok/s`**、**`CODE_EDIT` `+2.2 tok/s`**、**`CODE_WARM` `+2.0 tok/s`**。
+- **Hybrid Suffix 智能门槛（`orin4` 默认 `MIN_LEN=10`）**：精准过滤 `ml=7/8` 短后缀对 JSON 键名与代码结构的误抢占，在 100% 字节无损下同步拉升 **`AGENT_JSON` `+4.9 tok/s`**、**`CODE_EDIT` `+2.2 tok/s`**、**`CODE_WARM` `+2.0 tok/s`**。
 - **Direct-PLE 2-Segment SLRU + 异步早提交**：抗扫描缓存策略在真实驱逐压测下命中率提升 **`+9.33 pct`**、磁盘读与 miss 降低 **`-23.1%`**、等待耗时降低 **`-15.6%`**。
 - **Qwen4 CJK 分段词表（`seg3`）+ 零回退 `pruned_unembed`**：`m=1` 三平面融合，`r=1..8` 全行宽零回退（`fb=none`），兼容上游 [PR #623](https://github.com/sfumato-ai/seppia/pull/623) SealKV 边界修复。
-- **开箱即用 & 完整可观测性**：所有 Orin SM87 最优参数均已固化为默认值；`/v1/stats` 与 `/metrics` 完整暴露 PLE 缓存与推理指标。
+- **开箱即用 & 完整可观测性**：所有 Orin SM87 最优参数均已固化为默认值，无需额外堆叠环境变量；`/v1/stats` 与 `/metrics` 完整暴露 PLE 缓存与推理指标。
 
 ---
 
@@ -39,9 +39,9 @@
 
 ---
 
-## 快速开始
+## 快速开始：一键复现最优生产配置
 
-### 1. 下载与完整性校验
+### 1. 下载并校验 `v0.8.3-orin4` 发布包
 
 从 [v0.8.3-orin4 Release](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin4) 下载发布包与校验文件，放入空目录执行：
 
@@ -57,21 +57,41 @@ sha256sum -c SHA256SUMS.txt
 - `seppia-orin-sm87/bin/seppia`：`23c1f08de233b61b5e1423f2b5455c018c6a67b28a79bd6926dae3e4ba733fca`
 - `patches/seppia-orin-sm87.patch`：`c7dc9455201160ecd206b646f0caab7f7054239d2d1cb1e26630a0d15f01d07c`
 
-### 2. 配置服务与启动
+### 2. 下载配套模型与草稿权重（全套清单）
 
-1. 准备主模型（Qwen4-35B-A3B `IQ4_XS`）及配套 [Quant Mind DFlash2 草稿模型](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50)（校验值见 [docs/BENCH_V080.md](docs/BENCH_V080.md#quant-mind-uncensored-agent-profile)）。
-2. 参考 systemd 模板 [deploy/seppia-serve-quant-mind-iq4.service](deploy/seppia-serve-quant-mind-iq4.service) 修改本机路径与运行用户（默认仅监听 `127.0.0.1:8080`）。
-3. 推荐启动参数（其余 Orin 调优开关已内置默认开启，无需额外配置）：
+| 组件 | 推荐下载地址 | 选择文件 / 说明 |
+|---|---|---|
+| **主模型（`IQ4_XS` 第一分片）** | [OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF](https://huggingface.co/OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF)（本仓库实测同款）<br>或官方原版：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 下载 `UD-IQ4_XS` **第 1 分片**（约 19–20 GiB，主权重全驻留统一内存） |
+| **外部 PLE 词表（`--ple-path`）** | 同上任意仓库的 `UD-Q8_K_XL` / `Q8_0` 第 2 分片 | 推荐 **Q8 精度第 2 分片**（约 20.27 GiB，`--ple-io direct` 零显存占用直读磁盘；磁盘紧张也可用 `UD-IQ4_XS` 第 2 分片约 10.73 GiB） |
+| **DFlash2 草稿模型（`--drafter-path`）** | **首选（实测最优）**：[quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50)<br>备选 1：[quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3)<br>备选 2（官方原版）：[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | 完整下载目录（BF16 safetensors + `config.json`）。**切勿使用第三方预量化 W4 包**，保持原版 BF16 由 Seppia 启动时自动在线混合量化（`format=int8, proj=int4, ctx=int8`） |
+| **视觉编码器（`--vision-path`，可选）** | [mmproj-BF16.gguf（unsloth/Qwen4-35B-A3B-GGUF）](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf) | 约 903 MB，配合 `--quant vision=int4` 按层流式加载 |
+
+### 3. 直接运行最优生产配置（复制即用）
+
+`v0.8.3-orin4` 已将全部 Orin SM87 最优调优开关内置固化为默认值，**无需设置任何 `SEPPIA_*` 环境变量**，直接启动即可复现上表满血性能：
 
 ```sh
---ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M --thinking-answer-reserve 512 --thinking-loop-guard on --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache
+MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
+LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64 \
+/var/lib/llm/seppia/bin/seppia serve /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  --ple-path /path/to/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf \
+  --vision-path /path/to/mmproj-BF16.gguf \
+  --drafter dflash2 --drafter-path /path/to/Qwen4-35B-A3B-Dflash2-Uncensored-Agent \
+  --ctx 262144 --quant kv=seal4,vision=int4 \
+  --ple-io direct --ple-cache 512M \
+  --thinking-answer-reserve 512 --thinking-loop-guard on \
+  --kv-disk off --kv-host-budget off --no-kv-grow --no-qcache \
+  --host 127.0.0.1 --port 8080 --model-id qwen4-35b-a3b --log-level INFO
 ```
 
-> **注意**：切勿在同一台 32 GB Orin 上并发启动两个模型实例。
+> **systemd 部署模板**：可直接套用已同步更新的 [deploy/seppia-serve-quant-mind-iq4.service](deploy/seppia-serve-quant-mind-iq4.service)（只需替换模型路径与运行用户）。**切勿在同一台 32 GB Orin 上并发启动两个模型实例。**
 
-4. 启动验收检查：
-   - 日志出现 `format=int8 (proj=int4, ctx=int8)`、`shortlist=seg3(32768/119200/248320, q4=118688)`、`pruned_unembed=on`、`ckpt_slots=4/29`；
-   - `GET /health` 返回 `200 ok`。
+### 4. 启动验收检查
+
+启动后核对以下 3 项即代表最优配置已完整生效：
+1. 日志出现：`format=int8 (proj=int4, ctx=int8)`、`shortlist=seg3(32768/119200/248320, q4=118688)`、`pruned_unembed=on`、`ckpt_slots=4/29`；
+2. 健康检查：`curl -fsS http://127.0.0.1:8080/health` 返回 `200 ok`；
+3. 状态接口：`curl -fsS http://127.0.0.1:8080/v1/stats` 中 `.ple_cache` 正常返回且 `evict=0`。
 
 ---
 
