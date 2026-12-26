@@ -23,7 +23,7 @@
 
 ## 实测性能总览（32 GB Orin，`Swap=0`）
 
-测试环境：Qwen4-35B-A3B (`UD-IQ4_XS`) + Quant Mind DFlash2 + `--ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M`（确定性题 `temp=0, seed=42`）。
+测试环境：Swift-Qwen4-35B-A3B (`UD-IQ4_XS`) + Quant Mind Swift DFlash2 + `--ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M`（确定性题 `temp=0, seed=42`）。
 
 | 指标 | `v0.8.0-orin2` | `v0.8.3-orin2` | `v0.8.3-orin3` | **`v0.8.3-orin4`（最新）** |
 |---|---:|---:|---:|---:|
@@ -63,7 +63,8 @@ sha256sum -c SHA256SUMS.txt
 |---|---|---|
 | **主模型（`IQ4_XS` 第一分片）** | [OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF](https://huggingface.co/OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF)（本仓库实测同款）<br>或官方原版：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 下载 `UD-IQ4_XS` **第 1 分片**（约 19–20 GiB，主权重全驻留统一内存） |
 | **外部 PLE 词表（`--ple-path`）** | 同上任意仓库的 `UD-Q8_K_XL` / `Q8_0` 第 2 分片 | 推荐 **Q8 精度第 2 分片**（约 20.27 GiB，`--ple-io direct` 零显存占用直读磁盘；磁盘紧张也可用 `UD-IQ4_XS` 第 2 分片约 10.73 GiB） |
-| **DFlash2 草稿模型（`--drafter-path`）** | **首选（实测最优）**：[quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50)<br>备选 1：[quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3)<br>备选 2（官方原版）：[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | 完整下载目录（BF16 safetensors + `config.json`）。**切勿使用第三方预量化 W4 包**，保持原版 BF16 由 Seppia 启动时自动在线混合量化（`format=int8, proj=int4, ctx=int8`） |
+| **DFlash2 草稿 — 配套 Swift 主模型** | **本仓库 `orin3/orin4` 实测同款**：[quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent](https://huggingface.co/quant-mind/Swift-Qwen4-35B-A3B-Dflash2-Agent/tree/5dcb183664c91f07c2ceeab8190d1a47d80e19f3)<br>备选：[quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent](https://huggingface.co/quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent/tree/f262c6699cda57acbd9230e90fd079b458ce2e50) | 使用 Swift 系列主模型（如 `Swift-Qwen4-35B-A3B-Uncensored-Heretic`）时选此项；`model.safetensors` SHA-256 为 `0aea4af2...`（Swift 版）或 `8cee149f...`（Uncensored-Agent 版） |
+| **DFlash2 草稿 — 配套原版千问主模型** | **官方原版首选**：[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | 使用原版 `Qwen4-35B-A3B`（如 `unsloth/Qwen4-35B-A3B-GGUF`）时选此项，输出分布对齐度最高。<br>**通用红线**：以上均须下载原版 BF16 目录（`model.safetensors` + `config.json`），**切勿使用第三方预量化 W4 包**，由 Seppia 启动时自动在线混合量化（`format=int8, proj=int4, ctx=int8`） |
 | **视觉编码器（`--vision-path`，可选）** | [mmproj-BF16.gguf（unsloth/Qwen4-35B-A3B-GGUF）](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf) | 约 903 MB，配合 `--quant vision=int4` 按层流式加载 |
 
 ### 3. 直接运行最优生产配置（复制即用）
@@ -76,7 +77,7 @@ LD_LIBRARY_PATH=/var/lib/llm/seppia/lib:/var/lib/llm/cuda122/lib64 \
 /var/lib/llm/seppia/bin/seppia serve /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
   --ple-path /path/to/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf \
   --vision-path /path/to/mmproj-BF16.gguf \
-  --drafter dflash2 --drafter-path /path/to/Qwen4-35B-A3B-Dflash2-Uncensored-Agent \
+  --drafter dflash2 --drafter-path /path/to/Swift-Qwen4-35B-A3B-Dflash2-Agent \
   --ctx 262144 --quant kv=seal4,vision=int4 \
   --ple-io direct --ple-cache 512M \
   --thinking-answer-reserve 512 --thinking-loop-guard on \
