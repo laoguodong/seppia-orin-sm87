@@ -157,7 +157,7 @@ index 65db5870..a5ab99b9 100644
  constexpr std::string_view name_of(Kind kind) noexcept { return lookup_name(k_kind_names, kind); }
  
 diff --git a/include/seppia/engine.h b/include/seppia/engine.h
-index 803f242a..6273b939 100644
+index 803f242a..8cec474d 100644
 --- a/include/seppia/engine.h
 +++ b/include/seppia/engine.h
 @@ -158,14 +158,14 @@ enum class CancelReason : uint8_t {
@@ -228,6 +228,46 @@ index 803f242a..6273b939 100644
  
  constexpr std::string_view name_of(LoraMode m) noexcept {
      return lookup_name(k_lora_mode_names, m);
+@@ -384,8 +385,31 @@ struct SpillStats {
+ static_assert(!std::is_polymorphic_v<LoraAdapterSpec>);
+ static_assert(!std::is_polymorphic_v<LoraAdapterInfo>);
+ static_assert(!std::is_polymorphic_v<PerfGates>);
++struct PleCacheLiveStats {
++    bool active = false;
++    bool slru = false;
++    std::size_t capacity_bytes = 0;
++    std::size_t capacity_slots = 0;
++    uint64_t hits = 0;
++    uint64_t misses = 0;
++    uint64_t dedup_hits = 0;
++    uint64_t disk_reads = 0;
++    uint64_t bytes_read = 0;
++    uint64_t evictions = 0;
++    uint64_t protected_hits = 0;
++    uint64_t probation_hits = 0;
++    uint64_t promotions = 0;
++    uint64_t demotions = 0;
++    uint64_t direct_batch_submits = 0;
++    uint64_t direct_batch_ops = 0;
++    uint64_t direct_batch_max = 0;
++    double ple_wait_ms_total = 0.0;
++};
++
+ static_assert(std::is_trivially_copyable_v<SpillStats>);
+ static_assert(!std::is_polymorphic_v<SpillStats>);
++static_assert(std::is_trivially_copyable_v<PleCacheLiveStats>);
++static_assert(!std::is_polymorphic_v<PleCacheLiveStats>);
+ 
+ struct LiveStats {
+     std::string model_id;
+@@ -430,6 +454,7 @@ struct LiveStats {
+     uint64_t preemptions = 0;
+     PerfGates perf_gates{};
+     SpillStats spill{};
++    PleCacheLiveStats ple_cache{};
+     std::vector<LoraAdapterInfo> active_loras;
+     tier::Stats parking{};
+     GenerateStats last_request{};
 diff --git a/include/seppia/gpu.h b/include/seppia/gpu.h
 index f3411d72..b6eb12de 100644
 --- a/include/seppia/gpu.h
@@ -1069,6 +1109,18 @@ index 97913918..de4197b1 100644
          require_logic(ckpt.sealed_pages + static_cast<int32_t>(ckpt.tail_pages.size()) ==
                            expected_pages,
                        "KvPool::verify_invariants: seal checkpoint page count mismatch");
+diff --git a/src/engine/live.cpp b/src/engine/live.cpp
+index c192f0ba..e3ca340c 100644
+--- a/src/engine/live.cpp
++++ b/src/engine/live.cpp
+@@ -906,6 +906,7 @@ class LiveEngine final : public Engine {
+             }
+         }
+         if (runtime_) {
++            out.ple_cache = runtime_->ple_cache_stats();
+             const models::BatchSpec bs = runtime_->batch_spec();
+             out.kv_bytes = static_cast<std::size_t>(std::max(0, bs.mapped_kv_pages)) *
+                            bs.kv_page_bytes;
 diff --git a/src/engine/loop.cpp b/src/engine/loop.cpp
 index e8c02894..decaea72 100644
 --- a/src/engine/loop.cpp
@@ -2606,18 +2658,21 @@ index 1e418205..558c51f1 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00f..614d325f 100644
+index c5aea00f..a722348b 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,10 @@
+ #include "core/check.h"
  #include "core/cuda_check.h"
++#include "core/env.h"
  #include "core/math.h"
++#include "core/os.h"
  #include "kernels/common/format_predicates.h"
 +#include "kernels/common/pdl.cuh"
  #include "kernels/moe/s8tc_device.cuh"
  
  #include <algorithm>
-@@ -75,6 +76,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
+@@ -75,6 +78,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
      const int t0 = 2 * gth;
      const int n_q = n_blks * 8;
      if constexpr (BT == 1) {
@@ -2650,8 +2705,51 @@ index c5aea00f..614d325f 100644
          const int off_g0 = (gid < m_chunk) ? ((start_chunk + gid) * n_q + gth) : -1;
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
+@@ -595,6 +624,15 @@ moe_down_shared_s8tc_kernel(const S8tcWorklist* __restrict__ wl,
+     pdl_trigger();
+ }
+ 
++
++bool resolve_orin_s8tc_l2_evict(const LaunchPolicy& policy) noexcept {
++    static const int override_val = env::integer_or("SEPPIA_ORIN_S8TC_L2_EVICT", -1);
++    if (policy.cc == 87 && (override_val == 0 || override_val == 1)) {
++        return override_val != 0;
++    }
++    return policy.l2_evict_first;
++}
++
+ template <ExpertFormat k_fmt>
+ void launch_down_s8tc_shared_fmt(const S8tcScratch& s, int m, const float* wts, const uint8_t* w,
+                                  const SharedExpert& shared, const LaunchPolicy& policy,
+@@ -607,7 +645,7 @@ void launch_down_s8tc_shared_fmt(const S8tcScratch& s, int m, const float* wts,
+     const auto* sh_down_qs = static_cast<const uint8_t*>(shared.down.data);
+     const auto* sh_down_ds = static_cast<const uint16_t*>(shared.down.scales);
+     auto* sh_out_bf16 = static_cast<uint16_t*>(shared.out_bf16);
+-    dispatch_evict(policy.l2_evict_first, [&](auto evict_c) {
++    dispatch_evict(resolve_orin_s8tc_l2_evict(policy), [&](auto evict_c) {
+         constexpr l2::Evict k_ev = std::decay_t<decltype(evict_c)>::value;
+         CUDA_CHECK(pdl_launch(moe_down_shared_s8tc_kernel<k_fmt, k_ev>, grid, dim3(k_warps * 32), 0,
+                               stream, policy.pdl, s.wl, s.inter_qs, s.inter_ds, wts, w, m,
+@@ -625,7 +663,7 @@ void launch_down_s8tc_slots_fmt(const S8tcScratch& s, int m, const float* wts, c
+     constexpr int k_rows_per_cta = k_warps * 16;
+     const int n_tiles = (shape.hidden + k_rows_per_cta - 1) / k_rows_per_cta;
+     const dim3 grid(static_cast<unsigned>(n_tiles), static_cast<unsigned>(max_active));
+-    dispatch_evict(policy.l2_evict_first, [&](auto evict_c) {
++    dispatch_evict(resolve_orin_s8tc_l2_evict(policy), [&](auto evict_c) {
+         constexpr l2::Evict k_ev = std::decay_t<decltype(evict_c)>::value;
+         if (m > 8) {
+             CUDA_CHECK(pdl_launch(moe_down_s8tc_persistent_kernel<k_fmt, 2, k_warps, k_ev>, grid,
+@@ -670,7 +708,7 @@ void launch_down_s8tc_fmt(const uint16_t* act_bf16, int m, const int32_t* idx, c
+                              (ws.scratch != nullptr) && (ws.scratch_bytes >= split_u_bytes);
+         const std::size_t dyn_smem = 8u * static_cast<std::size_t>(shape.inter >> 5) * 40u;
+         float* split_p = split_u ? static_cast<float*>(ws.scratch) : nullptr;
+-        dispatch_evict(policy.l2_evict_first, [&](auto evict_c) {
++        dispatch_evict(resolve_orin_s8tc_l2_evict(policy), [&](auto evict_c) {
+             constexpr l2::Evict k_ev = std::decay_t<decltype(evict_c)>::value;
+             if (split_u) {
+                 constexpr auto k_fn = moe_down_s8tc_m1_kernel<k_fmt, true, false, k_ev>;
 diff --git a/src/kernels/moe/s8tc_up.cu b/src/kernels/moe/s8tc_up.cu
-index 67335ef7..0a9fa030 100644
+index 67335ef7..0c77c6ae 100644
 --- a/src/kernels/moe/s8tc_up.cu
 +++ b/src/kernels/moe/s8tc_up.cu
 @@ -1,6 +1,8 @@
@@ -2774,10 +2872,19 @@ index 67335ef7..0a9fa030 100644
              CUDA_CHECK(pdl_launch(k_fn, grid, dim3(KWarps * 128), 0, stream, enable_pdl, s.wl, idx,
                                    nslots, shape.top_k, x_qs, x_ds, w, shape.hidden, shape.inter,
                                    out_bf16, s.inter_qs, s.inter_ds, delta_gu, shape.swiglu_limit));
-@@ -985,6 +1042,34 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
+@@ -985,6 +1042,43 @@ void launch_up_s8tc_fmt(const uint16_t* x_bf16, int m, const int32_t* idx, const
                                                         out_bf16, delta_gu, stream);
  }
  
++
++bool resolve_orin_s8tc_l2_evict(const LaunchPolicy& policy) noexcept {
++    static const int override_val = env::integer_or("SEPPIA_ORIN_S8TC_L2_EVICT", -1);
++    if (policy.cc == 87 && (override_val == 0 || override_val == 1)) {
++        return override_val != 0;
++    }
++    return policy.l2_evict_first;
++}
++
 +template <bool k_fuse_wl>
 +bool try_launch_orin_iq4_up(const S8tcScratch& s, const int32_t* wl_idx, const uint32_t* x_qs,
 +                            const float2* x_ds, int m, const uint8_t* w13, bool split,
@@ -2792,15 +2899,15 @@ index 67335ef7..0a9fa030 100644
 +    }
 +    if (mode == 1) {
 +        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, true, false>(
-+            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
 +            policy.pdl, shape, nullptr, delta_gu, stream);
 +    } else if (mode == 2) {
 +        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, false, true>(
-+            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
 +            policy.pdl, shape, nullptr, delta_gu, stream);
 +    } else {
 +        launch_up_s8tc_persistent_bt<ExpertFormat::iq4_xs, true, k_fuse_wl, 1, 2, true, true>(
-+            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++            s, wl_idx, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
 +            policy.pdl, shape, nullptr, delta_gu, stream);
 +    }
 +    return true;
@@ -2809,11 +2916,12 @@ index 67335ef7..0a9fa030 100644
  }  // namespace
  
  namespace detail {
-@@ -998,21 +1083,44 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
+@@ -998,27 +1092,50 @@ void up_s8tc_fused_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const i
      if (!has_x_q8) {
          launch_prep_up(x_bf16, idx, m, shape.hidden, shape.top_k, s, policy.pdl, stream);
          dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
 -            launch_up_s8tc_persistent_fmt<std::decay_t<decltype(fmt_tag)>::value, true, false>(
+-                s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
 +            constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
 +            if constexpr (k_f == ExpertFormat::iq4_xs) {
 +                if (try_launch_orin_iq4_up<false>(s, nullptr, x_qs, x_ds, m, w13, split, policy,
@@ -2822,7 +2930,7 @@ index 67335ef7..0a9fa030 100644
 +                }
 +            }
 +            launch_up_s8tc_persistent_fmt<k_f, true, false>(
-                 s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++                s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
                  policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
          });
          return;
@@ -2854,8 +2962,34 @@ index 67335ef7..0a9fa030 100644
 +        }
 +        if (skip_fuse_wl) {
              launch_up_s8tc_persistent_fmt<k_f, true, false>(
-                 s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
+-                s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++                s, nullptr, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
                  policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
+         } else {
+             launch_up_s8tc_persistent_fmt<k_f, true, true>(
+-                s, idx, x_qs, x_ds, m, w13, split, shape.softcap_act, policy.l2_evict_first,
++                s, idx, x_qs, x_ds, m, w13, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy),
+                 policy.pdl, policy.sms, shape, nullptr, delta_gu, stream);
+         }
+     });
+@@ -1074,7 +1191,7 @@ void up_s8tc_shared_emit_q8(const S8tcScratch& s, const uint16_t* x_bf16, const
+     dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
+         constexpr ExpertFormat k_f = std::decay_t<decltype(fmt_tag)>::value;
+         launch_up_shared_fmt<k_f, 2>(
+-            grid, stream, policy.pdl, split, shape.softcap_act, policy.l2_evict_first, s.wl,
++            grid, stream, policy.pdl, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy), s.wl,
+             idx, m, nslots, shape.top_k, x_qs, x_ds, w13, shape.hidden, shape.inter, s.inter_qs,
+             s.inter_ds, delta_gu, shape.swiglu_limit, sh_gate_qs, sh_gate_ds, sh_up_qs,
+             sh_up_ds, shared_inter, s.sh_inter_qs, s.sh_inter_ds);
+@@ -1101,7 +1218,7 @@ void up_s8tc(const uint16_t* x_bf16, int m, const int32_t* idx, const Expert& ex
+         const float2* dg_c = delta_gu != nullptr ? (delta_gu + slot_off * shape.inter) : nullptr;
+         dispatch_moe_s8tc_fmt(expert.w13_format, [&](auto fmt_tag) {
+             launch_up_s8tc_fmt<std::decay_t<decltype(fmt_tag)>::value>(
+-                x_c, mc, idx_c, w, split, shape.softcap_act, policy.l2_evict_first, policy.pdl,
++                x_c, mc, idx_c, w, split, shape.softcap_act, resolve_orin_s8tc_l2_evict(policy), policy.pdl,
+                 policy.sms, shape, out_c, dg_c, ws, stream);
+         });
+     }
 diff --git a/src/kernels/moe/wgemm_q8_formats.cuh b/src/kernels/moe/wgemm_q8_formats.cuh
 index 1462abbc..683ef131 100644
 --- a/src/kernels/moe/wgemm_q8_formats.cuh
@@ -2976,7 +3110,7 @@ index 3fc4afcc..50ea04ea 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..368a5a36 100644
+index a15d940f..5b8c9fb7 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -2998,7 +3132,33 @@ index a15d940f..368a5a36 100644
  #include <cstring>
  #include <vector>
  
-@@ -238,7 +241,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
+@@ -59,10 +62,23 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+     }
+ 
+     std::optional<draft::SuffixMatch> lookup_override(float temperature) const noexcept {
+-        if (temperature <= 0.0f) return strong_suffix_match(0.0f);
++        static const bool strict_suffix = env::integer_or("SEPPIA_DFLASH2_SUFFIX_STRICT", 1) != 0;
++        if (temperature <= 0.0f) {
++            auto match = strong_suffix_match(0.0f);
++            if (!match.has_value() || !strict_suffix) return match;
++            if (match->count >= 2 &&
++                (match->total_ties <= 1 || match->is_unanimous() || match->match_len >= 12)) {
++                return match;
++            }
++            return std::nullopt;
++        }
+         const draft::SuffixMatch m =
+             solo_suffix().lookup(std::min(inner_.max_tokens(), draft::k_suffix_max_tokens));
+-        if (m.count >= 2 && m.match_len >= k_suffix_t1_min_len) return m;
++        if (m.count >= 2 && m.match_len >= k_suffix_t1_min_len) {
++            if (!strict_suffix || m.total_ties <= 1 || m.is_unanimous() || m.match_len >= 12) {
++                return m;
++            }
++        }
+         return std::nullopt;
+     }
+ 
+@@ -238,7 +254,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
      draft::Proposal p{};
      p.mode = draft::Mode::greedy_only;
      p.tokens_dev = params_dev_->draft_tokens;
@@ -3009,7 +3169,7 @@ index a15d940f..368a5a36 100644
      p.count_dev = &params_dev_->draft_count;
      p.max_tokens = max_tokens_;
      p.host_count = -1;
-@@ -271,6 +276,7 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -271,6 +289,7 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
                                  : ((valid_vocab_ > 512) ? (valid_vocab_ - 512) : valid_vocab_);
      const int ring_mask =
          (exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots) - 1;
@@ -3017,7 +3177,7 @@ index a15d940f..368a5a36 100644
      for (int32_t raw_id : tokens) {
          const int32_t id = draft::sanitize_token_id(raw_id, cfg_.mask_token_id);
          if (id < 0 || id >= valid_vocab_) continue;
-@@ -281,45 +287,84 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -281,45 +300,84 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
          if (!is_special) {
              win_pos_ = (win_pos_ + 1) & 31;
              if (obs_count_ < 32) ++obs_count_;
@@ -3131,7 +3291,7 @@ index a15d940f..368a5a36 100644
  }
  
  void DFlash2::sync_active_shortlist(Stream stream) {
-@@ -511,10 +556,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
+@@ -511,10 +569,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
      sync_active_shortlist(stream);
      const SuffixHint hint = suffix_hint_;
      suffix_hint_ = {};
@@ -3145,7 +3305,7 @@ index a15d940f..368a5a36 100644
      if (use_tree) {
          const int max_nodes_tier = (target_nodes <= 16) ? 0 : 1;
          if (use_cuda_graphs_ && graph_ready_) {
-@@ -551,7 +598,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
+@@ -551,7 +611,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
@@ -3154,7 +3314,7 @@ index a15d940f..368a5a36 100644
      for (int t = 0; t < pruned_tiers; ++t) {
          const uint8_t bit = static_cast<uint8_t>(1u << t);
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
-@@ -573,6 +620,11 @@ void DFlash2::reset(Stream stream) {
+@@ -573,6 +633,11 @@ void DFlash2::reset(Stream stream) {
      preprojected_rows_ = 0;
      preprojected_row_index_count_ = 0;
      has_checkpoint_ = false;
@@ -3166,7 +3326,7 @@ index a15d940f..368a5a36 100644
      obs_count_ = 0;
      win_pos_ = 0;
      miss_mask_.fill(0u);
-@@ -583,7 +635,7 @@ void DFlash2::reset(Stream stream) {
+@@ -583,7 +648,7 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -3175,7 +3335,7 @@ index a15d940f..368a5a36 100644
              for (int s = 0; s < hot_slots; ++s) {
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
-@@ -597,6 +649,7 @@ void DFlash2::reset(Stream stream) {
+@@ -597,6 +662,7 @@ void DFlash2::reset(Stream stream) {
  void DFlash2::note_prompt(std::span<const int32_t> tokens, const uint16_t* taps_bf16_dev,
                            int start_token_pos, Stream stream) {
      last_stream_ = stream;
@@ -3183,7 +3343,7 @@ index a15d940f..368a5a36 100644
      if (tokens.empty()) return;
      observe_tokens(tokens);
      if (taps_bf16_dev == nullptr) return;
-@@ -625,6 +678,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -625,6 +691,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
      observe_tokens(verified_tokens);
  
      const int commit_rows = static_cast<int>(verified_tokens.size());
@@ -3193,7 +3353,7 @@ index a15d940f..368a5a36 100644
      const int commit_start = first_verified_pos - 1;
      const int next_pos = commit_start + commit_rows;
      last_stream_ = stream;
-@@ -690,7 +746,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -690,7 +759,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3203,7 +3363,7 @@ index a15d940f..368a5a36 100644
          } else {
              const int32_t safe_anchor = draft::sanitize_token_id(verified_tokens.back(), cfg_.mask_token_id);
              SEPPIA_CHECK(safe_anchor >= 0 && safe_anchor < cfg_.vocab_size,
-@@ -710,7 +767,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -710,7 +780,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3213,7 +3373,7 @@ index a15d940f..368a5a36 100644
          }
          sync_active_shortlist(stream);
          commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
-@@ -878,13 +936,13 @@ void DFlash2::save_checkpoint(Stream stream) {
+@@ -878,13 +949,13 @@ void DFlash2::save_checkpoint(Stream stream) {
      ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
  
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3229,7 +3389,7 @@ index a15d940f..368a5a36 100644
      ckpt_ctx_meta_.push_back(checkpoint_length_);
      ckpt_ctx_meta_.push_back(pruned_tiers);
      ckpt_ctx_meta_.push_back(ckpt_shortlist_.active_tier);
-@@ -910,7 +968,10 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -910,7 +981,10 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
@@ -3240,7 +3400,7 @@ index a15d940f..368a5a36 100644
      obs_count_ = ckpt_shortlist_.obs_count;
      win_pos_ = ckpt_shortlist_.win_pos;
      miss_mask_ = ckpt_shortlist_.miss_mask;
-@@ -932,14 +993,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
+@@ -932,14 +1006,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
  bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                      ShortlistState& out_state) const noexcept {
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3257,7 +3417,7 @@ index a15d940f..368a5a36 100644
      const int ckpt_len = ctx_tokens[2];
      const int pruned = ctx_tokens[3];
      const int tier = ctx_tokens[4];
-@@ -965,6 +1026,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
+@@ -965,6 +1039,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
              if (id < -1 || id >= id_limit) return false;
              parsed.hot_ring[tu][static_cast<std::size_t>(s)] = id;
          }
@@ -4401,10 +4561,18 @@ index 09f1aad5..461c4375 100644
                                             [](const auto& a, const auto& b) {
                                                 return a.last_use < b.last_use;
 diff --git a/src/models/common/host_table.cpp b/src/models/common/host_table.cpp
-index cbf3c586..44d14007 100644
+index cbf3c586..20a1fbed 100644
 --- a/src/models/common/host_table.cpp
 +++ b/src/models/common/host_table.cpp
-@@ -23,7 +23,30 @@ constexpr std::size_t k_auto_cache_min_bytes = std::size_t{64} << 20;
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+ #include <limits>
+@@ -23,7 +24,30 @@ constexpr std::size_t k_auto_cache_min_bytes = std::size_t{64} << 20;
  constexpr std::size_t k_min_cache_slots = 1024;
  constexpr std::size_t k_cache_ways = 8;
  constexpr std::size_t k_cache_shards = 64;
@@ -4435,7 +4603,7 @@ index cbf3c586..44d14007 100644
  constexpr std::size_t k_direct_coalesce_max_bytes = std::size_t{64} << 10;
  constexpr double k_mib_bytes = 1048576.0;
  
-@@ -203,6 +226,7 @@ struct HostTable::RamCache {
+@@ -203,10 +227,21 @@ struct HostTable::RamCache {
      std::size_t val_bytes = 0;
      std::size_t set_count = 0;
      std::size_t slot_count = 0;
@@ -4443,7 +4611,21 @@ index cbf3c586..44d14007 100644
      std::atomic<uint64_t> hits{0};
      std::atomic<uint64_t> misses{0};
      std::atomic<uint64_t> dedup_hits{0};
-@@ -229,19 +253,70 @@ struct HostTable::RamCache {
+     std::atomic<uint64_t> disk_reads{0};
++    std::atomic<uint64_t> bytes_read{0};
++    std::atomic<uint64_t> evictions{0};
++    std::atomic<uint64_t> protected_hits{0};
++    std::atomic<uint64_t> probation_hits{0};
++    std::atomic<uint64_t> promotions{0};
++    std::atomic<uint64_t> demotions{0};
++    std::atomic<uint64_t> direct_batch_submits{0};
++    std::atomic<uint64_t> direct_batch_ops{0};
++    std::atomic<uint64_t> direct_batch_max{0};
++    std::atomic<uint64_t> ple_wait_ns_total{0};
+ 
+     RamCache() noexcept = default;
+     ~RamCache() noexcept { free_storage(); }
+@@ -229,19 +264,72 @@ struct HostTable::RamCache {
          (0u << 0) | (1u << 3) | (2u << 6) | (3u << 9) |
          (4u << 12) | (5u << 15) | (6u << 18) | (7u << 21);
  
@@ -4465,11 +4647,11 @@ index cbf3c586..44d14007 100644
                  out |= (w << shift);
 -                shift += 3;
 +                shift += 3u;
-             }
-         }
-         return out;
-     }
- 
++            }
++        }
++        return out;
++    }
++
 +    static uint32_t move_way_to_pos(uint32_t order24, uint32_t way, uint32_t target_pos) noexcept {
 +        uint32_t out = 0u;
 +        uint32_t dst_pos = 0u;
@@ -4477,7 +4659,7 @@ index cbf3c586..44d14007 100644
 +            if (dst_pos == target_pos) {
 +                out |= (way << (dst_pos * 3u));
 +                ++dst_pos;
-+            }
+             }
 +            const uint32_t w = (order24 >> (pos * 3u)) & 7u;
 +            if (w != way) {
 +                out |= (w << (dst_pos * 3u));
@@ -4486,11 +4668,12 @@ index cbf3c586..44d14007 100644
 +        }
 +        if (dst_pos == target_pos) {
 +            out |= (way << (dst_pos * 3u));
-+        }
-+        return out;
-+    }
-+
-+    static uint32_t cap_protected_mask(uint32_t order24, uint32_t prot_mask) noexcept {
+         }
+         return out;
+     }
+ 
++    static uint32_t cap_protected_mask(uint32_t order24, uint32_t prot_mask,
++                                       uint64_t* demoted_out = nullptr) noexcept {
 +        prot_mask &= 0xFFu;
 +        while (popcount8(prot_mask) > k_slru_max_protected) {
 +            bool cleared = false;
@@ -4498,6 +4681,7 @@ index cbf3c586..44d14007 100644
 +                const uint32_t w = (order24 >> (static_cast<uint32_t>(pos) * 3u)) & 7u;
 +                if ((prot_mask & (1u << w)) != 0u) {
 +                    prot_mask &= ~(1u << w);
++                    if (demoted_out != nullptr) ++(*demoted_out);
 +                    cleared = true;
 +                    break;
 +                }
@@ -4518,7 +4702,7 @@ index cbf3c586..44d14007 100644
      std::size_t set_of(uint64_t row_id) const noexcept {
          const uint64_t h = math::splitmix64(row_id);
          return static_cast<std::size_t>(h % set_count);
-@@ -255,7 +330,16 @@ struct HostTable::RamCache {
+@@ -255,7 +343,26 @@ struct HostTable::RamCache {
          const uint32_t want = static_cast<uint32_t>(row_id) + 1u;
          for (std::size_t w = 0; w < k_cache_ways; ++w) {
              if (tags[base + w] == want) {
@@ -4527,16 +4711,26 @@ index cbf3c586..44d14007 100644
 +                const uint32_t way = static_cast<uint32_t>(w);
 +                const uint32_t order24 = promote_way(entry & k_lru_order_mask, way);
 +                if (slru) {
++                    const uint32_t old_prot = (entry >> 24u) & 0xFFu;
++                    const bool was_prot = (old_prot & (1u << way)) != 0u;
++                    uint64_t dem = 0;
 +                    const uint32_t prot =
-+                        cap_protected_mask(order24, ((entry >> 24u) & 0xFFu) | (1u << way));
++                        cap_protected_mask(order24, old_prot | (1u << way), &dem);
 +                    set_lru[set] = (prot << 24u) | order24;
++                    if (was_prot) {
++                        protected_hits.fetch_add(1, std::memory_order_relaxed);
++                    } else {
++                        probation_hits.fetch_add(1, std::memory_order_relaxed);
++                        promotions.fetch_add(1, std::memory_order_relaxed);
++                    }
++                    if (dem > 0) demotions.fetch_add(dem, std::memory_order_relaxed);
 +                } else {
 +                    set_lru[set] = order24;
 +                }
                  if (dst != nullptr) {
                      std::memcpy(dst, vals + (base + w) * rb, rb);
                  }
-@@ -265,22 +349,47 @@ struct HostTable::RamCache {
+@@ -265,22 +372,54 @@ struct HostTable::RamCache {
          return false;
      }
  
@@ -4568,6 +4762,9 @@ index cbf3c586..44d14007 100644
 +                victim = static_cast<uint32_t>(w);
 +                found_empty = true;
 +            }
++        }
++        if (!found_existing && !found_empty) {
++            evictions.fetch_add(1, std::memory_order_relaxed);
          }
          std::memcpy(vals + (base + victim) * rb, src, rb);
          tags[base + victim] = want;
@@ -4577,9 +4774,13 @@ index cbf3c586..44d14007 100644
 +            return;
 +        }
 +        if (found_existing || promote_hot) {
++            const bool was_prot = found_existing && ((prot & (1u << victim)) != 0u);
 +            const uint32_t next_order = promote_way(order24, victim);
-+            prot = cap_protected_mask(next_order, prot | (1u << victim));
++            uint64_t dem = 0;
++            prot = cap_protected_mask(next_order, prot | (1u << victim), &dem);
 +            set_lru[set] = (prot << 24u) | next_order;
++            if (!was_prot) promotions.fetch_add(1, std::memory_order_relaxed);
++            if (dem > 0) demotions.fetch_add(dem, std::memory_order_relaxed);
 +        } else {
 +            prot &= ~(1u << victim);
 +            const uint32_t next_order = move_way_to_pos(order24, victim, k_slru_probation_pos);
@@ -4588,7 +4789,7 @@ index cbf3c586..44d14007 100644
      }
  };
  
-@@ -475,6 +584,7 @@ bool HostTable::enable_direct_io(std::size_t cache_bytes, const char* alloc_fail
+@@ -475,6 +614,7 @@ bool HostTable::enable_direct_io(std::size_t cache_bytes, const char* alloc_fail
                      cache->set_lru.assign(sets, RamCache::k_init_lru);
                      cache->set_count = sets;
                      cache->slot_count = slots;
@@ -4596,15 +4797,39 @@ index cbf3c586..44d14007 100644
                  } catch (...) {
                      cache->free_storage();
                      perf::state().note(alloc_fail_note,
-@@ -639,6 +749,7 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+@@ -527,6 +667,17 @@ HostTableCacheStats HostTable::cache_stats() const noexcept {
+         ram_cache_->misses.load(std::memory_order_relaxed),
+         ram_cache_->dedup_hits.load(std::memory_order_relaxed),
+         ram_cache_->disk_reads.load(std::memory_order_relaxed),
++        ram_cache_->bytes_read.load(std::memory_order_relaxed),
++        ram_cache_->evictions.load(std::memory_order_relaxed),
++        ram_cache_->protected_hits.load(std::memory_order_relaxed),
++        ram_cache_->probation_hits.load(std::memory_order_relaxed),
++        ram_cache_->promotions.load(std::memory_order_relaxed),
++        ram_cache_->demotions.load(std::memory_order_relaxed),
++        ram_cache_->direct_batch_submits.load(std::memory_order_relaxed),
++        ram_cache_->direct_batch_ops.load(std::memory_order_relaxed),
++        ram_cache_->direct_batch_max.load(std::memory_order_relaxed),
++        ram_cache_->ple_wait_ns_total.load(std::memory_order_relaxed),
++        ram_cache_->slru,
+     };
+ }
+ 
+@@ -639,8 +790,13 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
  
      const std::size_t max_align =
          max_direct_align_bytes_ > 0 ? max_direct_align_bytes_ : k_direct_fallback_align_bytes;
 +    const std::size_t batch_cap = direct_batch_ops_limit();
      std::array<std::size_t, k_direct_batch_max_ops> op_slab_offs{};
      uint64_t local_reads = 0;
++    uint64_t local_bytes_read = 0;
++    uint64_t local_batch_submits = 0;
++    uint64_t local_batch_max = 0;
++    uint64_t local_wait_ns = 0;
  
-@@ -674,7 +785,7 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+     for (std::size_t u_idx = 0; u_idx < scratch.unique.size();) {
+         const std::size_t fi = scratch.unique[u_idx].file_index;
+@@ -674,7 +830,7 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
                      continue;
                  }
              }
@@ -4613,7 +4838,27 @@ index cbf3c586..44d14007 100644
              slab_cursor = math::align_up(slab_cursor, align);
              const std::size_t op_off = slab_cursor;
              op_slab_offs[scratch.ops.size()] = op_off;
-@@ -704,7 +815,8 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+@@ -689,8 +845,18 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
+         for (std::size_t k = 0; k < scratch.ops.size(); ++k) {
+             scratch.ops[k].aligned_dst = slab + op_slab_offs[k];
+         }
++        const auto io_t0 = std::chrono::steady_clock::now();
+         owned_files_[fi].read_direct_batch(scratch.ops);
+-        local_reads += static_cast<uint64_t>(scratch.ops.size());
++        const auto io_t1 = std::chrono::steady_clock::now();
++        local_wait_ns += static_cast<uint64_t>(
++            std::chrono::duration_cast<std::chrono::nanoseconds>(io_t1 - io_t0).count());
++        const uint64_t batch_ops = static_cast<uint64_t>(scratch.ops.size());
++        local_reads += batch_ops;
++        ++local_batch_submits;
++        if (batch_ops > local_batch_max) local_batch_max = batch_ops;
++        for (const auto& op : scratch.ops) {
++            local_bytes_read += static_cast<uint64_t>(op.aligned_bytes);
++        }
+ 
+         if (dst != nullptr) {
+             for (std::size_t u = chunk_begin; u < chunk_end; ++u) {
+@@ -704,12 +870,22 @@ void HostTable::gather_rows_direct(std::span<const uint64_t> row_ids, std::byte*
          if (cached) {
              for (std::size_t u = chunk_begin; u < chunk_end; ++u) {
                  const UniqueDirectMiss& um = scratch.unique[u];
@@ -4623,8 +4868,44 @@ index cbf3c586..44d14007 100644
              }
          }
      }
+     if (ram_cache_ && local_reads > 0) {
+         ram_cache_->disk_reads.fetch_add(local_reads, std::memory_order_relaxed);
++        ram_cache_->bytes_read.fetch_add(local_bytes_read, std::memory_order_relaxed);
++        ram_cache_->direct_batch_submits.fetch_add(local_batch_submits, std::memory_order_relaxed);
++        ram_cache_->direct_batch_ops.fetch_add(local_reads, std::memory_order_relaxed);
++        ram_cache_->ple_wait_ns_total.fetch_add(local_wait_ns, std::memory_order_relaxed);
++        uint64_t cur_max = ram_cache_->direct_batch_max.load(std::memory_order_relaxed);
++        while (local_batch_max > cur_max &&
++               !ram_cache_->direct_batch_max.compare_exchange_weak(
++                   cur_max, local_batch_max, std::memory_order_relaxed)) {
++        }
+     }
+ }
+ 
+diff --git a/src/models/common/host_table.h b/src/models/common/host_table.h
+index cb4feae7..4aeca1c3 100644
+--- a/src/models/common/host_table.h
++++ b/src/models/common/host_table.h
+@@ -32,6 +32,17 @@ struct HostTableCacheStats {
+     uint64_t misses = 0;
+     uint64_t dedup_hits = 0;
+     uint64_t disk_reads = 0;
++    uint64_t bytes_read = 0;
++    uint64_t evictions = 0;
++    uint64_t protected_hits = 0;
++    uint64_t probation_hits = 0;
++    uint64_t promotions = 0;
++    uint64_t demotions = 0;
++    uint64_t direct_batch_submits = 0;
++    uint64_t direct_batch_ops = 0;
++    uint64_t direct_batch_max = 0;
++    uint64_t ple_wait_ns_total = 0;
++    bool slru = false;
+ };
+ 
+ std::size_t host_table_ram_headroom_bytes(const os::HostMemInfo& mem) noexcept;
 diff --git a/src/models/common/model.h b/src/models/common/model.h
-index e146f702..95671160 100644
+index e146f702..9c975ead 100644
 --- a/src/models/common/model.h
 +++ b/src/models/common/model.h
 @@ -46,7 +46,7 @@ enum class ArchFamily : uint8_t {
@@ -4655,6 +4936,14 @@ index e146f702..95671160 100644
      virtual void copy_kv_pages(std::span<const int32_t> /*dst_pages*/,
                                 std::span<const int32_t> /*src_pages*/) {}
      virtual SlotSampleResult sample_slot_logits(int32_t /*slot_id*/,
+@@ -293,6 +296,7 @@ class ModelRuntime {
+     virtual void clear_caches() {}
+     virtual KvMemoryStats kv_memory_stats() const noexcept { return {}; }
+     virtual SpillStats spill_stats() const noexcept { return {}; }
++    virtual PleCacheLiveStats ple_cache_stats() const noexcept { return {}; }
+     virtual ElasticCacheState elastic_cache_state() const noexcept { return {}; }
+     virtual int effective_prefill_chunk_tokens() const noexcept { return 0; }
+ };
 diff --git a/src/models/common/qwen4_seg.h b/src/models/common/qwen4_seg.h
 new file mode 100644
 index 00000000..da540186
@@ -5061,7 +5350,7 @@ index fa6e6a45..bfa554ed 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..9c9110cc 100644
+index 4f9331c9..66178d78 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -22,6 +22,8 @@
@@ -5288,7 +5577,27 @@ index 4f9331c9..9c9110cc 100644
          }
          emit_attn_out(c, lw.gdn.out, core_out, out, out_q8, hc_write);
          return out;
-@@ -2337,6 +2526,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -1989,6 +2178,9 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
+         }
+     } else {
+         auto qkv_conv = c.alloc<__nv_bfloat16>(tokens, qkv_dim);
++        if (!is_prefill && !c.is_measuring() && batch_slots == nullptr) {
++            fp_mark(fp_gdn_proj, c.stream);
++        }
+         if (!is_prefill && !c.is_measuring() && tokens == 1 && shape.head_dim == 128 &&
+             shape.conv_k == 4 && state_->gdn_norm_counters != nullptr &&
+             kernels::dense::can_prepare_q8_1(lw.gdn.out, 1)) {
+@@ -2038,6 +2230,9 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_gdn_layer(
+                         core_out.data, tokens, c.stream, nullptr, -1, 0, ba_stride);
+                 }
+             }
++            if (!c.is_measuring() && batch_slots == nullptr) {
++                fp_mark(fp_gdn_rec, c.stream);
++            }
+         } else {
+             auto g_buf = c.alloc<float>(tokens, shape.v_heads);
+             auto beta_buf = c.alloc<float>(tokens, shape.v_heads);
+@@ -2337,6 +2532,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                               k.data, v.data, tokens, rope_pos0, pos_dev, mrope_thw, tree_depth);
              }
              if (fork_idx) state_->join_event.wait(main_stream);
@@ -5296,7 +5605,7 @@ index 4f9331c9..9c9110cc 100644
              qsa_prep_idx(c, lw, model_, d, proj, proj.idx_src, q_idx.data, k_idx.data, tokens, pos0,
                           pos_dev, any_sparse, tree_depth);
              if (direct_kv) {
-@@ -2392,6 +2582,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
+@@ -2392,6 +2588,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(
                   .block_table = block_table, .max_pages = state_->max_pages_per_slot,
                   .shape = shape, .sms = cfg_.facts.sms},
                  c.stream);
@@ -5304,7 +5613,7 @@ index 4f9331c9..9c9110cc 100644
          }
      } else {
          qsa_run_prefill_slices(c, *state_, lw, model_, d, shape, full_idx, proj, slices, is_packed,
-@@ -2448,8 +2639,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2448,8 +2645,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
      auto shared_gate = c.alloc<__nv_bfloat16>(tokens, lw.moe.shared_gate_inp.rows);
      const kernels::moe::SharedExpert sh_spec{lw.moe.shared_gate, lw.moe.shared_up,
                                               lw.moe.shared_down, shared_out.data};
@@ -5319,7 +5628,7 @@ index 4f9331c9..9c9110cc 100644
          kernels::moe::supports_fused_s8tc_shared_decode(lw.moe.experts, sh_spec, tokens, shape);
      const bool fused_s8tc = !use_prefill_moe && can_s8tc;
      const bool fused_nvfp4 = !use_prefill_moe && !fused_s8tc && can_nvfp4;
-@@ -2634,6 +2830,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2634,6 +2836,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
  
          const int32_t* const exec_idx =
              (use_spill_moe || cache.active()) ? slot_idx.data : top_idx.data;
@@ -5327,7 +5636,7 @@ index 4f9331c9..9c9110cc 100644
          const auto* x_u16 = reinterpret_cast<const uint16_t*>(x.data);
          const float* moe_slots_f32 = nullptr;
          const bool fused_nvfp4_hc_write =
-@@ -2684,6 +2881,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2684,6 +2887,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                                          0, c.stream, use_pdl);
              }
          }
@@ -5335,7 +5644,7 @@ index 4f9331c9..9c9110cc 100644
          if (!use_sh9 && !split_moe_fill) {
              if (fork_shared) {
                  if (!early_aux_fork) launch_forked_shared();
-@@ -2692,6 +2890,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2692,6 +2896,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                  run_shared(c);
              }
          }
@@ -5343,7 +5652,7 @@ index 4f9331c9..9c9110cc 100644
          if (fused_nvfp4_hc_write) {
              kernels::moe::down_nvfp4_bf16tc_hc_write(
                  reinterpret_cast<const uint16_t*>(up_act.data), tokens, exec_idx, top_wts.data,
-@@ -2715,6 +2914,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
+@@ -2715,6 +2920,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                        hc_state.data, moe_acc.data, nullptr, shared_out.data, shared_gate.data,
                        inject_w, next_norm_w, hc_norm_out.data, tokens, hidden, hc_count,
                        model_.rms_norm_eps, c.stream, q8.qs, q8.ds, cvec_dir);
@@ -5351,7 +5660,7 @@ index 4f9331c9..9c9110cc 100644
          if (hc_cache != nullptr) hc_cache->valid = false;
          return;
      }
-@@ -2796,6 +2996,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2796,6 +3002,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
      if (lw.has_ple) {
          run_ple_layer(c, lw, hc_state, tokens, deferred, ple_tokens_dev, slot_id, prefill_slices,
                        batch_slots);
@@ -5359,7 +5668,7 @@ index 4f9331c9..9c9110cc 100644
          hc_norm_valid = false;
          hc_q8_valid = false;
          if (hc_cache != nullptr) hc_cache->valid = false;
-@@ -2829,6 +3030,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2829,6 +3036,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_attn_q8, attn_taps, num_taps_, prev_slot,
                              x_q8_ready, hc_cache);
@@ -5367,7 +5676,7 @@ index 4f9331c9..9c9110cc 100644
          const weights::Dense& attn_out_w = lw.full_attn ? lw.qsa.o : lw.gdn.out;
          const bool use_hc_write =
              hc_cache == nullptr && !is_prefill && hc_count == k_hc_count &&
-@@ -2864,6 +3066,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2864,6 +3072,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
              }
              hc_norm_valid = true;
          }
@@ -5375,7 +5684,7 @@ index 4f9331c9..9c9110cc 100644
      }
  
      {
-@@ -2883,6 +3086,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
+@@ -2883,6 +3092,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                                            : nn::Tensor<const __nv_bfloat16>{},
                              inj_ptr, hc_q8_valid, want_mlp_q8, nullptr, 0, -1, x_q8_ready,
                              hc_cache);
@@ -5383,7 +5692,7 @@ index 4f9331c9..9c9110cc 100644
          bool next_q8 = false;
          const edit::Visit mlp_edit = edit_plan_.mlp_at(layer_idx);
          const float* const cvec_dir = mlp_edit.has_steer() ? mlp_edit.steer_vec : nullptr;
-@@ -2968,7 +3172,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2968,7 +3178,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const bool is_batch = (key.mode == StepKind::batch_verify);
      const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
@@ -5403,7 +5712,7 @@ index 4f9331c9..9c9110cc 100644
      const int capture_slots =
          is_batch ? std::min<int>({state_->max_slots, rows,
                                    std::max<int>(1, static_cast<int>(key.bucket_slots))})
-@@ -2983,7 +3199,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2983,7 +3205,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
  
      if (!c.is_measuring()) {
@@ -5412,7 +5721,7 @@ index 4f9331c9..9c9110cc 100644
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
                                         sizeof(StepInDev), cudaMemcpyDefault, c.stream));
              cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-@@ -3030,11 +3246,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3030,11 +3252,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const int64_t* const pos_dev =
          is_batch ? nullptr : (state_->step_in_dev ? state_->step_in_dev->pos : nullptr);
  
@@ -5428,7 +5737,7 @@ index 4f9331c9..9c9110cc 100644
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -3075,7 +3294,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3075,7 +3300,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
              : -1;
      bool bg_proj_launched = false;
  
@@ -5438,7 +5747,7 @@ index 4f9331c9..9c9110cc 100644
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                    hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
                    hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
-@@ -3091,6 +3311,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3091,6 +3317,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          }
      }
  
@@ -5450,7 +5759,7 @@ index 4f9331c9..9c9110cc 100644
      static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
      const bool solo_seal_wide =
          !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
-@@ -3100,6 +3325,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3100,6 +3331,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      if (!is_batch && !solo_seal_wide && !c.is_measuring()) {
          seal_step_all_layers(rows, bt0, c.stream);
      }
@@ -5459,7 +5768,7 @@ index 4f9331c9..9c9110cc 100644
  
      const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
      uint16_t* const head_taps = (last_slot >= 0) ? taps_out : nullptr;
-@@ -3109,6 +3336,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3109,6 +3342,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                              : nn::Tensor<const __nv_bfloat16>{},
                                nullptr, hc_q8_valid, false, head_taps, num_taps_, last_slot,
                                dummy_q8, hc_cache_ptr);
@@ -5467,7 +5776,7 @@ index 4f9331c9..9c9110cc 100644
  
      const auto use_s8tc_head = [&](int top_k) noexcept -> bool {
          return models::select_head_path(
-@@ -3125,6 +3353,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3125,6 +3359,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const auto emit_pruned_or_s8tc = [&](int top_k, int32_t* ids_dst, float* vals_dst) {
          auto sc = c.scope();
          if (use_s8tc_head(top_k)) {
@@ -5477,7 +5786,7 @@ index 4f9331c9..9c9110cc 100644
              auto ws = c.alloc_ws(kernels::dense::s8tc_q6k_topk_scratch_bytes(
                  rows, weights_->lm_head.cols, model_.vocab_size, top_k));
              if (!c.is_measuring()) {
-@@ -3143,6 +3374,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3143,6 +3380,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                       max_chunk, model_.vocab_size))
                                 : nn::Workspace{};
          if (c.is_measuring()) return;
@@ -5487,7 +5796,7 @@ index 4f9331c9..9c9110cc 100644
          const kernels::head::pruned::Workspace pws =
              need_wide_ws ? kernels::head::pruned::Workspace{wide_ws_buf.data, wide_ws_buf.bytes}
                           : state_->pruned_unembed.ws;
-@@ -3220,6 +3454,12 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3220,6 +3460,12 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                                              batch_slot_trees_dev);
              }
          }
@@ -5500,7 +5809,7 @@ index 4f9331c9..9c9110cc 100644
          if (!c.is_measuring()) {
              const kernels::SlotTreeCommit* const commits_dev =
                  batch_slot_trees_dev != nullptr ? state_->batch_sampler.slot_tree_commits_dev()
-@@ -3228,7 +3468,15 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3228,7 +3474,15 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                         state_->batch_sampler.slot_accepted_tokens_dev(),
                                         commits_dev, capture_slots, c.stream);
          }
@@ -5516,7 +5825,7 @@ index 4f9331c9..9c9110cc 100644
          if (key.head_kind == StepHeadKind::pruned_argmax) {
              emit_pruned_or_s8tc(1,
                                  state_->step_out_dev ? state_->step_out_dev->argmax_tokens
-@@ -3237,8 +3485,10 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3237,8 +3491,10 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          } else if (key.head_kind == StepHeadKind::pruned_topk) {
              emit_pruned_or_s8tc(k_graph_top_k, state_->dev_topk_ids, state_->dev_topk_vals);
          } else {
@@ -5527,7 +5836,7 @@ index 4f9331c9..9c9110cc 100644
  
          if (is_solo_mega && !c.is_measuring()) {
              const auto* tspec = state_->dev_tree_spec;
-@@ -3258,30 +3508,56 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3258,30 +3514,56 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                  &state_->step_in_dev->solo_args.commit_pos0, &out_dev->tree_commit.count,
                  &out_dev->tree_commit, taps_out != nullptr, taps_out, true, bt0, c.stream);
          }
@@ -5588,7 +5897,7 @@ index 4f9331c9..9c9110cc 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
                                     sizeof(StepInDev), cudaMemcpyHostToDevice, s));
          state_->ev_in_consumed.record(s);
-@@ -3300,14 +3576,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3300,14 +3582,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
      auto& metric = is_spec_metric ? perf::state().spec_graph : perf::state().decode_graph;
  
      model::GraphCaptureResult replay{};
@@ -5607,7 +5916,7 @@ index 4f9331c9..9c9110cc 100644
          const bool fb = (replay.status == model::GraphReplay::fallback);
          const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
          if (key.mode == StepKind::solo_drafter_mega) {
-@@ -3328,8 +3605,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3328,8 +3611,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          emit_body();
      }
  
@@ -5618,7 +5927,7 @@ index 4f9331c9..9c9110cc 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3614,40 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3620,44 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
@@ -5630,7 +5939,7 @@ index 4f9331c9..9c9110cc 100644
 +model::GraphCaptureResult Qwen4Runtime::run_split_ple_graph(
 +    const StepGraphKey& key, bool allow_graph, std::span<const int32_t> tok_span,
 +    perf::GraphStats& metric, const BatchRequest* batch_req,
-+    const SplitPlePhaseEvents* phase_ev) {
++    const SplitPlePhaseEvents* phase_ev, bool ple_prefetched_slot0) {
 +    StepGraphKey pre_key = key;
 +    StepGraphKey post_key = key;
 +    pre_key.stage = StepStage::pre_ple;
@@ -5639,8 +5948,12 @@ index 4f9331c9..9c9110cc 100644
 +    if (phase_ev != nullptr && phase_ev->pre_end != nullptr) {
 +        CUDA_CHECK(cudaEventRecord(phase_ev->pre_end, stream_.get()));
 +    }
-+    state_->ple_prefetch.drain();
-+    stage_ple_from_slot(0, 0, tok_span);
++    if (ple_prefetched_slot0) {
++        state_->ple_prefetch.wait_slot(0);
++    } else {
++        state_->ple_prefetch.drain();
++        stage_ple_from_slot(0, 0, tok_span);
++    }
 +    state_->ple_ready_event[0].wait(stream_.get());
 +    if (phase_ev != nullptr && phase_ev->ple_ready != nullptr) {
 +        CUDA_CHECK(cudaEventRecord(phase_ev->ple_ready, stream_.get()));
@@ -5661,7 +5974,7 @@ index 4f9331c9..9c9110cc 100644
  }
  
 diff --git a/src/models/qwen4/internal.h b/src/models/qwen4/internal.h
-index dc33993a..974d4a3f 100644
+index dc33993a..8fb7e3b9 100644
 --- a/src/models/qwen4/internal.h
 +++ b/src/models/qwen4/internal.h
 @@ -99,6 +99,12 @@ enum class StepKind : uint8_t {
@@ -5731,7 +6044,15 @@ index dc33993a..974d4a3f 100644
      void copy_kv_pages(std::span<const int32_t> dst_pages,
                         std::span<const int32_t> src_pages) override;
      SlotSampleResult sample_slot_logits(int32_t slot_id, const SlotSampling& sampling,
-@@ -921,8 +939,14 @@ class Qwen4Runtime final : public ModelRuntime {
+@@ -766,6 +784,7 @@ class Qwen4Runtime final : public ModelRuntime {
+ 
+     void copy_logits_to_host(const float* logits_dev, std::span<float> out_host) const override;
+     SpillStats spill_stats() const noexcept override;
++    PleCacheLiveStats ple_cache_stats() const noexcept override;
+     ElasticCacheState elastic_cache_state() const noexcept override {
+         return weights_ ? model::summarize_elastic_cache_state(weights_->moe_cache,
+                                                                weights_->spill_moe.get())
+@@ -921,8 +940,15 @@ class Qwen4Runtime final : public ModelRuntime {
  
      void forward_step(nn::Ctx& c, const StepGraphKey& key,
                        const BatchRequest* batch_req = nullptr) const;
@@ -5742,7 +6063,8 @@ index dc33993a..974d4a3f 100644
 +                                                  std::span<const int32_t> tok_span,
 +                                                  perf::GraphStats& metric,
 +                                                  const BatchRequest* batch_req = nullptr,
-+                                                  const SplitPlePhaseEvents* phase_ev = nullptr);
++                                                  const SplitPlePhaseEvents* phase_ev = nullptr,
++                                                  bool ple_prefetched_slot0 = false);
      void flush_pending_gdn_if_needed(Stream stream = nullptr);
      void commit_solo_non_gdn_deferred(int keep_tokens, int round_pos, bool compact_tree,
                                        bool need_dflash_taps, Stream s);
@@ -5770,7 +6092,7 @@ index f7a578d5..0f2e27a8 100644
      weights::DenseFormat dense_fmt = cfg.profile.precision.dense;
      if (dense_fmt == weights::DenseFormat::mxfp8 && !cfg.facts.has_block_scaled_mma) {
 diff --git a/src/models/qwen4/qwen4.cpp b/src/models/qwen4/qwen4.cpp
-index 7dd2ff21..67cd8bd2 100644
+index 7dd2ff21..00b094ad 100644
 --- a/src/models/qwen4/qwen4.cpp
 +++ b/src/models/qwen4/qwen4.cpp
 @@ -30,6 +30,7 @@ namespace seppia::models::qwen4 {
@@ -5789,7 +6111,41 @@ index 7dd2ff21..67cd8bd2 100644
      }
      return sw;
  }
-@@ -575,6 +577,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens, int initial_ctx_tokens) {
+@@ -243,6 +245,33 @@ SpillStats Qwen4Runtime::spill_stats() const noexcept {
+                                         cfg_.memory_plan);
+ }
+ 
++PleCacheLiveStats Qwen4Runtime::ple_cache_stats() const noexcept {
++    PleCacheLiveStats out{};
++    if (weights_ == nullptr || !weights_->has_ple_table || !weights_->ple_table.has_ram_cache()) {
++        return out;
++    }
++    const PleCacheStats st = weights_->ple_table.cache_stats();
++    out.active = true;
++    out.slru = st.slru;
++    out.capacity_bytes = weights_->ple_table.ram_cache_bytes();
++    out.capacity_slots = weights_->ple_table.ram_cache_slots();
++    out.hits = st.hits;
++    out.misses = st.misses;
++    out.dedup_hits = st.dedup_hits;
++    out.disk_reads = st.disk_reads;
++    out.bytes_read = st.bytes_read;
++    out.evictions = st.evictions;
++    out.protected_hits = st.protected_hits;
++    out.probation_hits = st.probation_hits;
++    out.promotions = st.promotions;
++    out.demotions = st.demotions;
++    out.direct_batch_submits = st.direct_batch_submits;
++    out.direct_batch_ops = st.direct_batch_ops;
++    out.direct_batch_max = st.direct_batch_max;
++    out.ple_wait_ms_total = static_cast<double>(st.ple_wait_ns_total) * 1e-6;
++    return out;
++}
++
+ std::unique_ptr<draft::Drafter> Qwen4Runtime::make_native_drafter(
+     draft::Kind kind, const draft::Settings& settings, int max_ctx_tokens) {
+     if (!has_native_mtp()) return nullptr;
+@@ -575,6 +604,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens, int initial_ctx_tokens) {
                                  : 0;
          const std::size_t o_gct =
              gdn_ct_bytes > 0 ? model::bump_offset(b, gdn_ct_bytes, k_align_bytes) : 0;
@@ -5798,7 +6154,7 @@ index 7dd2ff21..67cd8bd2 100644
  
          state_->fixed_io_arena.resize(b.used_bytes(k_align_bytes));
          state_->step_in_dev = reinterpret_cast<StepInDev*>(state_->fixed_io_arena.at(o_step_in));
-@@ -585,6 +589,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens, int initial_ctx_tokens) {
+@@ -585,6 +616,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens, int initial_ctx_tokens) {
              reinterpret_cast<__nv_bfloat16*>(state_->fixed_io_arena.at(o_emb));
          state_->dev_hc_mid = reinterpret_cast<__nv_bfloat16*>(state_->fixed_io_arena.at(o_hc));
          state_->dev_logits = reinterpret_cast<float*>(state_->fixed_io_arena.at(o_log));
@@ -5807,7 +6163,7 @@ index 7dd2ff21..67cd8bd2 100644
          state_->dev_argmax = reinterpret_cast<int32_t*>(state_->fixed_io_arena.at(o_arg));
          state_->dev_topk_ids = reinterpret_cast<int32_t*>(state_->fixed_io_arena.at(o_tk_ids));
          state_->dev_topk_vals = reinterpret_cast<float*>(state_->fixed_io_arena.at(o_tk_vals));
-@@ -983,7 +989,9 @@ bool Qwen4Runtime::can_use_pruned_unembed() const noexcept {
+@@ -983,7 +1016,9 @@ bool Qwen4Runtime::can_use_pruned_unembed() const noexcept {
  
  std::size_t Qwen4Runtime::pruned_unembed_reserve_bytes() const noexcept {
      if (!can_use_pruned_unembed()) return 0;
@@ -5818,7 +6174,7 @@ index 7dd2ff21..67cd8bd2 100644
  }
  
  std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
-@@ -1042,12 +1050,20 @@ std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
+@@ -1042,12 +1077,20 @@ std::size_t Qwen4Runtime::finalize_reserve_bytes() const noexcept {
  }
  
  void Qwen4Runtime::init_pruned_unembed() {
@@ -5846,7 +6202,7 @@ index 7dd2ff21..67cd8bd2 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..8bec33cd 100644
+index e18cfce6..6edd4f97 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,8 @@
@@ -6199,7 +6555,48 @@ index e18cfce6..8bec33cd 100644
          const bool use_fast_greedy = !constrain_round && supports_fast_greedy;
          const bool use_fast_topk = !constrain_round && supports_fast_topk;
          const bool round_tree_ok = !constrain_round && supports_tree_verify;
-@@ -874,7 +1127,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -624,12 +877,28 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             .allow_sampled = use_fast_topk,
+         };
+         std::array<int32_t, k_max_step_rows> wide_draft{};
+-        const bool can_wide = pre_gate.allow_wide && (use_fast_greedy || use_fast_topk) &&
+-                              seal_wide_ready && max_wide_rows > k_max_decode_m;
+-        const int wide_k =
++        static const bool allow_wide_single_ban =
++            env::integer_or("SEPPIA_WIDE_SUFFIX_SINGLE_BAN", 0) != 0;
++        const bool wide_single_ban_ok =
++            allow_wide_single_ban && fast_single_ban &&
++            !(constraint != nullptr && constraint->may_activate_within(k_min_wide_draft_tokens)) &&
++            rem_spec > k_min_wide_draft_tokens;
++        const bool can_wide = (pre_gate.allow_wide || wide_single_ban_ok) &&
++                              (use_fast_greedy || use_fast_topk) && seal_wide_ready &&
++                              max_wide_rows > k_max_decode_m;
++        int wide_k =
+             can_wide ? wide_policy.plan(drafter, wide_draft, max_wide_rows, rem_ctx, rem_spec,
+-                                        sampler.params.temperature, constraint)
++                                        sampler.params.temperature,
++                                        wide_single_ban_ok ? nullptr : constraint)
+                      : 0;
++        if (wide_single_ban_ok && wide_k > 0) {
++            for (int wi = 0; wi < wide_k; ++wi) {
++                if (wide_draft[static_cast<std::size_t>(wi)] == single_ban_tok) {
++                    wide_k = wi;
++                    break;
++                }
++            }
++        }
+         const bool is_wide = (wide_k >= wide_policy.min_wide_draft_tokens);
+         if (is_wide) {
+             perf::state().record_wide_suffix(true);
+@@ -739,6 +1008,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+ 
+         int accepted = 0;
+         int32_t next_tok = 0;
++        bool wide_ban_already_committed = false;
+         int wide_proposed = 0;
+         bool tree_ctx_preproj = false;
+         bool solo_seal_wide = false;
+@@ -874,7 +1144,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                                        stream_.get());
                  const bool may_activate_linear =
                      constraint != nullptr && constraint->may_activate_within(k_draft);
@@ -6209,7 +6606,7 @@ index e18cfce6..8bec33cd 100644
                      k_draft > 0) {
                      k_draft = clip_constrained_draft(
                          constraint, std::span<const int32_t>(state_->host_draft_tokens_pinned,
-@@ -882,6 +1136,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -882,6 +1153,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  }
              }
  
@@ -6230,7 +6627,7 @@ index e18cfce6..8bec33cd 100644
              if (k_draft == 0) {
                  flush_pending_gdn_if_needed(stream_.get());
                  int32_t single_tok = 0;
-@@ -890,9 +1158,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -890,9 +1175,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
                      set_inputs(tok_arr, round_pos);
                      ensure_kv_capacity(round_pos + 1);
                      stage_embed_if_host(tok_arr);
@@ -6250,7 +6647,7 @@ index e18cfce6..8bec33cd 100644
                      }
                      const StepGraphKey key{
                          1,
-@@ -901,7 +1178,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -901,7 +1195,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
                          1,
                      };
@@ -6267,7 +6664,7 @@ index e18cfce6..8bec33cd 100644
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
                          state_->step_in_in_flight = false;
-@@ -921,11 +1206,29 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -921,11 +1223,29 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          state_->ple_consumed_event[0].record(stream_.get());
                          state_->ple_dev_in_use[0] = true;
                      }
@@ -6297,7 +6694,7 @@ index e18cfce6..8bec33cd 100644
                      const float* logits = decode_logits(anchor, round_pos);
                      pos = round_pos + 1;
                      single_tok = sample_token_host(*state_, model_.vocab_size, stream_.get(),
-@@ -939,6 +1242,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -939,6 +1259,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  modifier.commit(std::span<const int32_t>(&single_tok, 1), stream_.get());
                  ++stats.generated_tokens;
                  ++stats.rounds;
@@ -6310,7 +6707,7 @@ index e18cfce6..8bec33cd 100644
                  const bool hit_stop = is_stop_token(single_tok, stop_ids);
                  const bool hit_len = stats.generated_tokens >= max_new_tokens;
                  const bool hit_ctx = pos >= state_->max_ctx;
-@@ -953,9 +1262,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -953,9 +1279,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  anchor = single_tok;
                  sync_tree_mode(supports_tree_verify &&
                                 !(constraint != nullptr && constraint->is_active()));
@@ -6324,20 +6721,45 @@ index e18cfce6..8bec33cd 100644
                  queue_tree_meta(prop);
                  high_accept_streak = 0;
                  has_prev_sync_time = false;
-@@ -997,9 +1310,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
-             const std::span<const int32_t> tok_span(batch_tokens.data(),
-                                                     static_cast<std::size_t>(exec_rows));
-             stage_embed_if_host(tok_span);
--            if (state_->has_ple && !ple_uva) {
+@@ -980,6 +1310,30 @@ SpecStats Qwen4Runtime::run_spec_decode(
+             }
+             for (int i = m; i < exec_rows; ++i) batch_tokens[static_cast<std::size_t>(i)] = 0;
+ 
++            const std::span<const int32_t> tok_span(batch_tokens.data(),
++                                                    static_cast<std::size_t>(exec_rows));
 +            const bool overlap_ctx_proj =
 +                need_dflash_taps && can_overlap_draft_ctx_proj(exec_rows);
 +            static const bool batch_ple_graph =
 +                env::flag("SEPPIA_BATCH_PLE_OVERLAP").value_or(env::flag("SEPPIA_BATCH_PLE_GRAPH").value_or(true));
++            static const bool early_ple_submit =
++                env::integer_or("SEPPIA_PLE_EARLY_SUBMIT", 1) != 0;
 +            static const bool fwd_prof = env::flag("SEPPIA_FWD_PROF").value_or(false);
 +            const bool split_ple =
 +                batch_ple_graph && state_->has_ple && !ple_uva && model_.ple_layer_idx > 0 &&
 +                model_.ple_layer_idx < model_.num_layers && weights_->spill_moe == nullptr &&
 +                graphs_enabled_ && !fwd_prof && !overlap_ctx_proj && exec_rows <= k_max_step_rows;
++            const bool ple_early_submitted =
++                split_ple && early_ple_submit && !state_->host_slot_ple_prev.empty();
++            if (ple_early_submitted) {
++                const int n_prev = ple_prev_count(*weights_);
++                const std::span<const int32_t> prev_span(
++                    state_->host_slot_ple_prev[0].data(),
++                    static_cast<std::size_t>(
++                        std::min<int>(n_prev, static_cast<int>(state_->host_slot_ple_prev[0].size()))));
++                submit_ple_prefetch(0, tok_span, prev_span);
++            }
++
+             next_gdn_bank = state_->pending_gdn.cur_bank ^ 1;
+             StepInDev& in = stage_deferred_in(round_pos, next_gdn_bank, m);
+             for (int i = 0; i < exec_rows; ++i) {
+@@ -994,12 +1348,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                                            sizeof(kernels::TreeSpec), cudaMemcpyHostToDevice,
+                                            stream_.get()));
+             }
+-            const std::span<const int32_t> tok_span(batch_tokens.data(),
+-                                                    static_cast<std::size_t>(exec_rows));
+             stage_embed_if_host(tok_span);
+-            if (state_->has_ple && !ple_uva) {
 +            if (state_->has_ple && !ple_uva && !split_ple) {
 +                state_->ple_prefetch.drain();
                  stage_ple_from_slot(0, 0, tok_span);
@@ -6346,7 +6768,7 @@ index e18cfce6..8bec33cd 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1011,6 +1335,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1011,6 +1365,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  use_fast_greedy ? StepHeadKind::pruned_argmax
                                  : (use_fast_topk ? StepHeadKind::pruned_topk
                                                   : StepHeadKind::dense_logits);
@@ -6360,7 +6782,7 @@ index e18cfce6..8bec33cd 100644
              solo_seal_wide = kv::is_sealed(state_->kv_fmt) && exec_rows > k_max_decode_m &&
                               paged_slot0 && state_->num_full > 0 && seal_wide_ready;
              if (solo_seal_wide) {
-@@ -1032,14 +1363,19 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1393,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -6379,13 +6801,40 @@ index e18cfce6..8bec33cd 100644
 +            const model::GraphCaptureResult replay =
 +                split_ple
 +                    ? run_split_ple_graph(key, true, tok_span, perf::state().spec_graph, nullptr,
-+                                          phase_prof.enabled ? &spec_ev : nullptr)
++                                          phase_prof.enabled ? &spec_ev : nullptr,
++                                          ple_early_submitted)
 +                    : run_step_graph(key, !state_->has_ple || ple_uva || state_->ple_dev_raw[0].data() != nullptr);
 +            phase_prof.mark_post_end(stream_.get());
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
-@@ -1123,10 +1459,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1086,6 +1453,25 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                         rng.counter -= static_cast<uint64_t>(m - (accepted + 1));
+                     }
+                 }
++                if (fast_single_ban && next_tok == single_ban_tok) {
++                    if (accepted > 0) {
++                        // Drop the banned final prediction; keep the already-verified prefix
++                        // (clipped before single_ban_tok) and let the next round resample cleanly.
++                        next_tok = batch_tokens[static_cast<std::size_t>(accepted)];
++                        --accepted;
++                        if (!use_fast_greedy) {
++                            rng.counter -= 1;
++                        }
++                    } else {
++                        // accepted == 0: nothing from this round has been committed yet.
++                        set_fwd_prof_head_fb("ban_retry");
++                        const float* resamp_logits = decode_logits(batch_tokens[0], round_pos);
++                        next_tok = sample_token_host(*state_, model_.vocab_size, stream_.get(),
++                                                     sampler, rng, hws, resamp_logits, modifier,
++                                                     constraint);
++                        wide_ban_already_committed = true;
++                    }
++                }
+             } else {
+                 const draft::Proposal clipped =
+                     draft::bind_verify_proposal(prop, state_->dev_prop_tokens, k_draft, false);
+@@ -1123,10 +1509,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
                                             sizeof(kernels::head::AcceptResult),
                                             cudaMemcpyDeviceToHost, stream_.get()));
@@ -6426,7 +6875,7 @@ index e18cfce6..8bec33cd 100644
              }
              if (weights_->spill_moe != nullptr) {
                  weights_->spill_moe->settle_accepted(accepted + 1);
-@@ -1172,7 +1538,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1172,7 +1588,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
              for (int i = 0; i < raw_round_len; ++i) {
                  constraint->accept(committed[static_cast<std::size_t>(i)]);
                  constraint->commit();
@@ -6436,7 +6885,7 @@ index e18cfce6..8bec33cd 100644
                      round_len = i + 1;
                      break;
                  }
-@@ -1196,6 +1563,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1196,6 +1613,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
          stats.rounds += 1;
          stats.accepted_tokens += keep_round_acc;
          stats.generated_tokens += emit_n;
@@ -6463,15 +6912,64 @@ index e18cfce6..8bec33cd 100644
  
          const std::span<const int32_t> emit_span(committed.data(), static_cast<std::size_t>(emit_n));
          const bool pre_cancel = cancel.is_requested();
-@@ -1225,6 +1612,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
-                 commit_solo_seal_wide_slots(*state_, model_, keep_acc + 1, stream_.get());
-             }
-         }
-+        phase_prof.mark_commit_end(stream_.get());
+@@ -1204,30 +1641,35 @@ SpecStats Qwen4Runtime::run_spec_decode(
+         const bool pre_terminal = pre_cancel || hit_stop || hit_len || hit_ctx;
+         const int keep_acc = pre_terminal ? std::max(0, emit_n - 1) : keep_round_acc;
  
-         shift_slot_ple_prev(
-             0, std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(keep_acc + 1)));
-@@ -1248,6 +1636,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+-        round_gdn_commit.count = keep_acc + 1;
+-        state_->pending_gdn = {};
+-        state_->pending_gdn.solo_active = (state_->num_gdn > 0);
+-        state_->pending_gdn.cur_bank = next_gdn_bank;
+-        state_->pending_gdn.solo_commit = round_gdn_commit;
+-        state_->pending_gdn.head_map = gdn_hm;
++        if (!wide_ban_already_committed) {
++            round_gdn_commit.count = keep_acc + 1;
++            state_->pending_gdn = {};
++            state_->pending_gdn.solo_active = (state_->num_gdn > 0);
++            state_->pending_gdn.cur_bank = next_gdn_bank;
++            state_->pending_gdn.solo_commit = round_gdn_commit;
++            state_->pending_gdn.head_map = gdn_hm;
+ 
+-        if (!use_mega) {
+-            if (is_tree) {
+-                *state_->host_flush_tree_commit_pinned = round_gdn_commit;
+-                CUDA_CHECK(cudaMemcpyAsync(state_->dev_flush_tree_commit,
+-                                           state_->host_flush_tree_commit_pinned,
+-                                           sizeof(kernels::TreeCommit), cudaMemcpyHostToDevice,
+-                                           stream_.get()));
+-            }
+-            commit_solo_non_gdn_deferred(keep_acc + 1, round_pos, is_tree, need_dflash_taps,
+-                                         stream_.get());
+-            if (solo_seal_wide) {
+-                commit_solo_seal_wide_slots(*state_, model_, keep_acc + 1, stream_.get());
++            if (!use_mega) {
++                if (is_tree) {
++                    *state_->host_flush_tree_commit_pinned = round_gdn_commit;
++                    CUDA_CHECK(cudaMemcpyAsync(state_->dev_flush_tree_commit,
++                                               state_->host_flush_tree_commit_pinned,
++                                               sizeof(kernels::TreeCommit), cudaMemcpyHostToDevice,
++                                               stream_.get()));
++                }
++                commit_solo_non_gdn_deferred(keep_acc + 1, round_pos, is_tree, need_dflash_taps,
++                                             stream_.get());
++                if (solo_seal_wide) {
++                    commit_solo_seal_wide_slots(*state_, model_, keep_acc + 1, stream_.get());
++                }
+             }
+-        }
++            phase_prof.mark_commit_end(stream_.get());
+ 
+-        shift_slot_ple_prev(
+-            0, std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(keep_acc + 1)));
++            shift_slot_ple_prev(
++                0, std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(keep_acc + 1)));
++        } else {
++            phase_prof.mark_commit_end(stream_.get());
++        }
+         pos = round_pos + keep_acc + 1;
+         state_->cur_pos = pos;
+         if (!state_->host_slot_pos.empty()) state_->host_slot_pos[0] = pos;
+@@ -1248,6 +1690,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
              drafter.finish_round(
                  std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
                  nullptr, taps_dev, round_pos + 1, stream_.get());
@@ -6479,7 +6977,7 @@ index e18cfce6..8bec33cd 100644
              bool hit_cancel = pre_cancel || (on_tokens && !emit_span.empty() && !on_tokens(emit_span));
              stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len, hit_ctx);
              break;
-@@ -1271,10 +1660,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1271,10 +1714,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  std::span<const int16_t>(round_gdn_commit.path,
                                           static_cast<std::size_t>(round_len)));
          }
@@ -6609,6 +7107,122 @@ index 9f89db88..ba2a32af 100644
      if (facts.cc_major >= 8 && step >= 128 && can_w8a8_linear(*mw)) return LinearPath::w8a8;
      return LinearPath::bf16_dequant;
  }
+diff --git a/src/serve/history.cpp b/src/serve/history.cpp
+index f6a469bb..ae7b9029 100644
+--- a/src/serve/history.cpp
++++ b/src/serve/history.cpp
+@@ -239,6 +239,35 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q,
+         {"moe_cache",
+          {{"live_slots", s.moe_cache_live_slots},
+           {"max_slots", s.moe_cache_max_slots}}},
++        {"ple_cache",
++         {{"active", s.ple_cache.active},
++          {"slru", s.ple_cache.slru},
++          {"capacity_bytes", s.ple_cache.capacity_bytes},
++          {"capacity_slots", s.ple_cache.capacity_slots},
++          {"hits", s.ple_cache.hits},
++          {"misses", s.ple_cache.misses},
++          {"hit_rate",
++           (s.ple_cache.hits + s.ple_cache.misses) > 0
++               ? static_cast<double>(s.ple_cache.hits) /
++                     static_cast<double>(s.ple_cache.hits + s.ple_cache.misses)
++               : 0.0},
++          {"dedup_hits", s.ple_cache.dedup_hits},
++          {"disk_reads", s.ple_cache.disk_reads},
++          {"bytes_read", s.ple_cache.bytes_read},
++          {"evictions", s.ple_cache.evictions},
++          {"protected_hits", s.ple_cache.protected_hits},
++          {"probation_hits", s.ple_cache.probation_hits},
++          {"promotions", s.ple_cache.promotions},
++          {"demotions", s.ple_cache.demotions},
++          {"direct_batch_submits", s.ple_cache.direct_batch_submits},
++          {"direct_batch_ops", s.ple_cache.direct_batch_ops},
++          {"direct_batch_avg",
++           s.ple_cache.direct_batch_submits > 0
++               ? static_cast<double>(s.ple_cache.direct_batch_ops) /
++                     static_cast<double>(s.ple_cache.direct_batch_submits)
++               : 0.0},
++          {"direct_batch_max", s.ple_cache.direct_batch_max},
++          {"ple_wait_ms_total", s.ple_cache.ple_wait_ms_total}}},
+         {"prefill_chunk_tokens", s.prefill_chunk_tokens},
+         {"drafter",
+          {{"kind", std::string(draft::name_of(s.drafter))},
+diff --git a/src/serve/metrics.cpp b/src/serve/metrics.cpp
+index 92c016d5..c70deed8 100644
+--- a/src/serve/metrics.cpp
++++ b/src/serve/metrics.cpp
+@@ -691,6 +691,71 @@ std::string Metrics::render_prometheus(const ModelRouter* router,
+ 
+     render_kv_metrics(out, snaps);
+ 
++    append_header(out, "seppia_ple_cache_hits_total",
++                  "Total Direct-PLE RAM cache hits per model.", "counter");
++    append_header(out, "seppia_ple_cache_misses_total",
++                  "Total Direct-PLE RAM cache misses per model.", "counter");
++    append_header(out, "seppia_ple_cache_disk_reads_total",
++                  "Total Direct-PLE Direct-IO read operations per model.", "counter");
++    append_header(out, "seppia_ple_cache_bytes_read_total",
++                  "Total Direct-PLE bytes read via Direct-IO per model.", "counter");
++    append_header(out, "seppia_ple_cache_evictions_total",
++                  "Total Direct-PLE RAM cache evictions per model.", "counter");
++    append_header(out, "seppia_ple_cache_protected_hits_total",
++                  "Total Direct-PLE SLRU protected segment hits per model.", "counter");
++    append_header(out, "seppia_ple_cache_probation_hits_total",
++                  "Total Direct-PLE SLRU probation segment hits per model.", "counter");
++    append_header(out, "seppia_ple_cache_promotions_total",
++                  "Total Direct-PLE SLRU promotions per model.", "counter");
++    append_header(out, "seppia_ple_cache_demotions_total",
++                  "Total Direct-PLE SLRU demotions per model.", "counter");
++    append_header(out, "seppia_ple_direct_batch_submits_total",
++                  "Total Direct-PLE Direct-IO batch submissions per model.", "counter");
++    append_header(out, "seppia_ple_direct_batch_ops_total",
++                  "Total Direct-PLE Direct-IO batched ops per model.", "counter");
++    append_header(out, "seppia_ple_direct_batch_avg",
++                  "Average Direct-PLE Direct-IO ops per batch submission.", "gauge");
++    append_header(out, "seppia_ple_direct_batch_max",
++                  "Maximum Direct-PLE Direct-IO ops in a single batch submission.", "gauge");
++    append_header(out, "seppia_ple_wait_ms_total",
++                  "Cumulative Direct-PLE Direct-IO read wait time in milliseconds.", "counter");
++    for (const ModelSnapshot& s : snaps) {
++        if (!s.live.has_value() || !s.live->ple_cache.active) continue;
++        const std::string m = escape_label(s.id);
++        const PleCacheLiveStats& pc = s.live->ple_cache;
++        const double bavg = pc.direct_batch_submits > 0
++                                ? static_cast<double>(pc.direct_batch_ops) /
++                                      static_cast<double>(pc.direct_batch_submits)
++                                : 0.0;
++        out += "seppia_ple_cache_hits_total{model=\"" + m + "\"} " + std::to_string(pc.hits) +
++               "\nseppia_ple_cache_misses_total{model=\"" + m + "\"} " + std::to_string(pc.misses) +
++               "\nseppia_ple_cache_disk_reads_total{model=\"" + m + "\"} " +
++               std::to_string(pc.disk_reads) +
++               "\nseppia_ple_cache_bytes_read_total{model=\"" + m + "\"} " +
++               std::to_string(pc.bytes_read) +
++               "\nseppia_ple_cache_evictions_total{model=\"" + m + "\"} " +
++               std::to_string(pc.evictions) +
++               "\nseppia_ple_cache_protected_hits_total{model=\"" + m + "\"} " +
++               std::to_string(pc.protected_hits) +
++               "\nseppia_ple_cache_probation_hits_total{model=\"" + m + "\"} " +
++               std::to_string(pc.probation_hits) +
++               "\nseppia_ple_cache_promotions_total{model=\"" + m + "\"} " +
++               std::to_string(pc.promotions) +
++               "\nseppia_ple_cache_demotions_total{model=\"" + m + "\"} " +
++               std::to_string(pc.demotions) +
++               "\nseppia_ple_direct_batch_submits_total{model=\"" + m + "\"} " +
++               std::to_string(pc.direct_batch_submits) +
++               "\nseppia_ple_direct_batch_ops_total{model=\"" + m + "\"} " +
++               std::to_string(pc.direct_batch_ops) +
++               "\nseppia_ple_direct_batch_avg{model=\"" + m + "\"} ";
++        append_fmt(out, "%.3f", bavg);
++        out += "\nseppia_ple_direct_batch_max{model=\"" + m + "\"} " +
++               std::to_string(pc.direct_batch_max) +
++               "\nseppia_ple_wait_ms_total{model=\"" + m + "\"} ";
++        append_fmt(out, "%.3f", pc.ple_wait_ms_total);
++        out += "\n";
++    }
++
+     append_header(out, "seppia_model_loaded", "Model lifecycle state indicator (1 for active state).",
+                   "gauge");
+     for (const ModelSnapshot& s : snaps) {
 diff --git a/src/text/grammar.cpp b/src/text/grammar.cpp
 index 4fcf0f2d..1232a0b7 100644
 --- a/src/text/grammar.cpp
@@ -6995,7 +7609,7 @@ index e4fddee7..29ebe09a 100644
      const Json tool_msgs = Json::array({
          {{"role", "user"}, {"content", "Check weather in Rome"}},
 diff --git a/tests/cpu/models/qwen4_ple.cpp b/tests/cpu/models/qwen4_ple.cpp
-index cab82ae8..f69fa21e 100644
+index cab82ae8..e1499d5f 100644
 --- a/tests/cpu/models/qwen4_ple.cpp
 +++ b/tests/cpu/models/qwen4_ple.cpp
 @@ -1,4 +1,5 @@
@@ -7004,7 +7618,7 @@ index cab82ae8..f69fa21e 100644
  #include "core/safetensors.h"
  #include "gguf_writer.h"
  #include "models/qwen4/ple.h"
-@@ -314,6 +315,112 @@ void test_ple_io_modes_cache_clamp_and_prefetch_tsan() {
+@@ -314,6 +315,125 @@ void test_ple_io_modes_cache_clamp_and_prefetch_tsan() {
      SEPPIA_TEST_EQ(failures.load(), 0);
  }
  
@@ -7112,12 +7726,25 @@ index cab82ae8..f69fa21e 100644
 +    wide128.reserve(128);
 +    for (int32_t i = 0; i < 128; ++i) wide128.push_back(i * 31);
 +    check_rows(wide128);
++
++    // 7. Verify extended Direct-PLE observability telemetry counters.
++    const auto final_st = dir_tbl.cache_stats();
++    SEPPIA_TEST_TRUE(final_st.slru);
++    SEPPIA_TEST_TRUE(final_st.bytes_read > uint64_t{0});
++    SEPPIA_TEST_TRUE(final_st.evictions > uint64_t{0});
++    SEPPIA_TEST_TRUE(final_st.protected_hits >= uint64_t{6});
++    SEPPIA_TEST_TRUE(final_st.probation_hits >= uint64_t{6});
++    SEPPIA_TEST_TRUE(final_st.promotions >= uint64_t{8});
++    SEPPIA_TEST_TRUE(final_st.demotions >= uint64_t{2});
++    SEPPIA_TEST_TRUE(final_st.direct_batch_submits > uint64_t{0});
++    SEPPIA_TEST_TRUE(final_st.direct_batch_ops >= final_st.disk_reads);
++    SEPPIA_TEST_TRUE(final_st.direct_batch_max >= uint64_t{64});
 +}
 +
  }  // namespace
  
  int main() {
-@@ -323,5 +430,6 @@ int main() {
+@@ -323,5 +443,6 @@ int main() {
          test_ple_hash_tree_parents_eos_image_and_corrupt_guards();
          test_ple_from_bundle_and_load_reject_corrupt_metadata();
          test_ple_io_modes_cache_clamp_and_prefetch_tsan();

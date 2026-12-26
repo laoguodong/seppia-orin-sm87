@@ -6,6 +6,20 @@
 
 ---
 
+## 最新开发候选：`v0.8.3-orin32`（累计包含 `orin30` PR #623 + `orin31` Direct-PLE SLRU/Batch=128）
+
+`v0.8.3-orin32` 在 `v0.8.3-orin31`（Direct-PLE 2-segment SLRU + Direct-IO 批量上限 `128`）基础上，针对 Orin 板端阶段 A/B 实测数据新增 5 项零精度损失优化与全链路可观测性（均附环境变量回退开关，默认零新增显存/统一内存）：
+
+1. **Direct-PLE 零开销可观测性闭环**：在 `/v1/stats`（`ple_cache` 对象）与 `/metrics`（`seppia_ple_cache_*`、`seppia_ple_direct_batch_*`、`seppia_ple_wait_ms_total`）暴露 `hits`、`misses`、`disk_reads`、`bytes_read`、`evictions`、`protected_hits`、`probation_hits`、`promotions`、`demotions`、`direct_batch_submits`、`direct_batch_ops`、`direct_batch_avg`、`direct_batch_max`、`ple_wait_ms_total`。
+2. **线性验证 Direct-PLE 早提交重叠（`SEPPIA_PLE_EARLY_SUBMIT=1`）**：在 `split_ple` 路径下，拿到 draft tokens 后立即异步提交 `submit_ple_prefetch(0, ...)`，将 `O_DIRECT` SSD 读与 `stage_deferred_in` / H2D / `pre_ple`（Layer 0）全程重叠，压缩冷态 `ple_wait` 气泡；设 `0` 回退至 `orin31` 行为。
+3. **Hybrid Suffix 严格一致性门槛（`SEPPIA_DFLASH2_SUFFIX_STRICT=1`）**：在 `HybridDFlash2::lookup_override()` 要求 `count >= 2 && (total_ties <= 1 || is_unanimous() || match_len >= 12)`，避免重复 JSON 键在多分支歧义下覆盖 DFlash2（修复 `AGENT_JSON` `SUFFIX=1` 回退），同时保留 `CODE_EDIT` 收益；设 `0` 回退上游行为。
+4. **`r=1` GDN 计时拆分修复与 `moe_s8tc` L2 驱逐提示 A/B 开关（`SEPPIA_ORIN_S8TC_L2_EVICT=-1`）**：补齐非 deferred 路径 `fp_gdn_proj` / `fp_gdn_rec` 埋点，使 `SEPPIA_FWD_PROF=1` 在 `r=1` 下准确拆出 `gdn_proj / gdn_rec / gdn_out`；`SEPPIA_ORIN_S8TC_L2_EVICT` 默认 `-1`（保持 `policy.l2_evict_first`），支持 `0`（`none`）/ `1`（`first`）板端 A/B。
+5. **单禁约束下宽后缀实验开关（`SEPPIA_WIDE_SUFFIX_SINGLE_BAN=0`）**：默认关闭以守住 Orin `2.1 GiB` 内存红线；置 `1` 可在 `</think>` 后的 `post_close_ban` 阶段启用 `wide_suffix`（自动截断禁词并安全回退单禁命中），用于 `CODE_EDIT` 专项 A/B。
+
+> Orin 32 GB 实测固化基线：`--ple-cache 512M`（拒绝 `768M`）、`--quant vision=int4`（拒绝 `SEPPIA_VISION=dynamic`）、`SEPPIA_DFLASH2_TREE=0`、`SEPPIA_DFLASH2_SUFFIX=1`、`SEPPIA_PLE_CACHE_SLRU=1`、`SEPPIA_DIRECT_IO_BATCH=128`。
+
+---
+
 ## 最新正式发布版：`v0.8.3-orin2`（基于 `v0.8.3-orin30`）
 
 `v0.8.3-orin2` 基于上游 [`sfumato-ai/seppia@2db56b2d`](https://github.com/sfumato-ai/seppia/commit/2db56b2d330acfe5388029bdbba344bc5858c920) 与 Orin SM87 实测版本 `v0.8.3-orin30`（commit [`53250120`](https://github.com/laoguodong/seppia-orin-sm87/commit/53250120aa8cd5207eeee002328cd96a0f982502)，补丁 SHA-256 `7e3a25d8245771e00c823bbc958d2a2722ef7684546e99858be69b3f9e02a923`）。在 `v0.8.3-orin1`（`orin29`）全部性能与内存红线保持零回退的基础上，定向合入了上游 **[PR #623](https://github.com/sfumato-ai/seppia/pull/623)（SealKV 32-token 未 seal 显存漏洞修复）**，彻底消除 `--quant kv=seal4` + DFlash2 宽验证 / 并发切回 solo 在跨越 368-token 边界时的长输出损坏与确定性漂移风险。
