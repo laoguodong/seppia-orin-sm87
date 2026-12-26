@@ -2658,13 +2658,12 @@ index 1e418205..558c51f1 100644
          a_op[0] = qx & 0x0F0F0F0Fu;
          a_op[1] = qy & 0x0F0F0F0Fu;
 diff --git a/src/kernels/moe/s8tc_down.cu b/src/kernels/moe/s8tc_down.cu
-index c5aea00f..a722348b 100644
+index c5aea00f..e2994369 100644
 --- a/src/kernels/moe/s8tc_down.cu
 +++ b/src/kernels/moe/s8tc_down.cu
-@@ -1,7 +1,10 @@
+@@ -1,7 +1,9 @@
  #include "core/check.h"
  #include "core/cuda_check.h"
-+#include "core/env.h"
  #include "core/math.h"
 +#include "core/os.h"
  #include "kernels/common/format_predicates.h"
@@ -2672,7 +2671,7 @@ index c5aea00f..a722348b 100644
  #include "kernels/moe/s8tc_device.cuh"
  
  #include <algorithm>
-@@ -75,6 +78,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
+@@ -75,6 +77,32 @@ __device__ __forceinline__ void moe_down_run_sb(const uint8_t* __restrict__ w_st
      const int t0 = 2 * gth;
      const int n_q = n_blks * 8;
      if constexpr (BT == 1) {
@@ -2705,7 +2704,7 @@ index c5aea00f..a722348b 100644
          const int off_g0 = (gid < m_chunk) ? ((start_chunk + gid) * n_q + gth) : -1;
          const int off_00 = (t0 < m_chunk) ? ((start_chunk + t0) * n_blks) : -1;
          const int off_10 = (t0 + 1 < m_chunk) ? ((start_chunk + t0 + 1) * n_blks) : -1;
-@@ -595,6 +624,15 @@ moe_down_shared_s8tc_kernel(const S8tcWorklist* __restrict__ wl,
+@@ -595,6 +623,15 @@ moe_down_shared_s8tc_kernel(const S8tcWorklist* __restrict__ wl,
      pdl_trigger();
  }
  
@@ -2721,7 +2720,7 @@ index c5aea00f..a722348b 100644
  template <ExpertFormat k_fmt>
  void launch_down_s8tc_shared_fmt(const S8tcScratch& s, int m, const float* wts, const uint8_t* w,
                                   const SharedExpert& shared, const LaunchPolicy& policy,
-@@ -607,7 +645,7 @@ void launch_down_s8tc_shared_fmt(const S8tcScratch& s, int m, const float* wts,
+@@ -607,7 +644,7 @@ void launch_down_s8tc_shared_fmt(const S8tcScratch& s, int m, const float* wts,
      const auto* sh_down_qs = static_cast<const uint8_t*>(shared.down.data);
      const auto* sh_down_ds = static_cast<const uint16_t*>(shared.down.scales);
      auto* sh_out_bf16 = static_cast<uint16_t*>(shared.out_bf16);
@@ -2730,7 +2729,7 @@ index c5aea00f..a722348b 100644
          constexpr l2::Evict k_ev = std::decay_t<decltype(evict_c)>::value;
          CUDA_CHECK(pdl_launch(moe_down_shared_s8tc_kernel<k_fmt, k_ev>, grid, dim3(k_warps * 32), 0,
                                stream, policy.pdl, s.wl, s.inter_qs, s.inter_ds, wts, w, m,
-@@ -625,7 +663,7 @@ void launch_down_s8tc_slots_fmt(const S8tcScratch& s, int m, const float* wts, c
+@@ -625,7 +662,7 @@ void launch_down_s8tc_slots_fmt(const S8tcScratch& s, int m, const float* wts, c
      constexpr int k_rows_per_cta = k_warps * 16;
      const int n_tiles = (shape.hidden + k_rows_per_cta - 1) / k_rows_per_cta;
      const dim3 grid(static_cast<unsigned>(n_tiles), static_cast<unsigned>(max_active));
@@ -2739,7 +2738,7 @@ index c5aea00f..a722348b 100644
          constexpr l2::Evict k_ev = std::decay_t<decltype(evict_c)>::value;
          if (m > 8) {
              CUDA_CHECK(pdl_launch(moe_down_s8tc_persistent_kernel<k_fmt, 2, k_warps, k_ev>, grid,
-@@ -670,7 +708,7 @@ void launch_down_s8tc_fmt(const uint16_t* act_bf16, int m, const int32_t* idx, c
+@@ -670,7 +707,7 @@ void launch_down_s8tc_fmt(const uint16_t* act_bf16, int m, const int32_t* idx, c
                               (ws.scratch != nullptr) && (ws.scratch_bytes >= split_u_bytes);
          const std::size_t dyn_smem = 8u * static_cast<std::size_t>(shape.inter >> 5) * 40u;
          float* split_p = split_u ? static_cast<float*>(ws.scratch) : nullptr;
