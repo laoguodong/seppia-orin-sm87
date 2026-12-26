@@ -1450,6 +1450,93 @@ index 456a66e8..b6f8bdc4 100644
      } else {
          const int grp = sub >> 1;
          const int shift = (sub & 1) * 4;
+diff --git a/src/kernels/dense/s8tc.cu b/src/kernels/dense/s8tc.cu
+index de0a8a7f..f3dc9046 100644
+--- a/src/kernels/dense/s8tc.cu
++++ b/src/kernels/dense/s8tc.cu
+@@ -2,6 +2,7 @@
+ 
+ #include "core/check.h"
+ #include "core/cuda_check.h"
++#include "core/os.h"
+ #include "kernels/common/convert.cuh"
+ #include "kernels/common/dispatch.cuh"
+ #include "kernels/common/pdl.cuh"
+@@ -19,7 +20,7 @@ namespace {
+ using namespace detail;
+ 
+ template <weights::DenseFormat Fmt, int BT, bool IsM1, int Step, l2::Evict Evict,
+-          bool FullK = false>
++          bool FullK = false, bool ForceTwoStage = false>
+ __device__ __forceinline__ void s8tc_accumulate_strided_k(
+     const uint8_t* __restrict__ tp, const int32_t* __restrict__ q8_qs,
+     const float2* __restrict__ q8_ds, int n_blks, int first_blk, int blk_end_arg, int loc_m,
+@@ -31,7 +32,8 @@ __device__ __forceinline__ void s8tc_accumulate_strided_k(
+         (BT >= 2 && k_iq3) || (BT == 4 && Fmt == weights::DenseFormat::q3_k);
+     constexpr bool k_two_stage =
+         !k_no_prefetch && !k_iq3 &&
+-        (((Step == 4) && (BT == 3) &&
++        (ForceTwoStage ||
++         ((Step == 4) && (BT == 3) &&
+           (Fmt == weights::DenseFormat::q8_0 || Fmt == weights::DenseFormat::q4_0 ||
+            Fmt == weights::DenseFormat::q4_k || Fmt == weights::DenseFormat::iq4_nl ||
+            Fmt == weights::DenseFormat::iq4_xs)) ||
+@@ -111,7 +113,7 @@ __device__ __forceinline__ void s8tc_accumulate_strided_k(
+ }
+ 
+ template <weights::DenseFormat Fmt, int BT, int Warps, bool OutF32, l2::Evict Evict,
+-          bool IsM1 = false>
++          bool IsM1 = false, bool ForceTwoStage = false>
+ __global__ void __launch_bounds__(Warps * 32)
+ s8tc_gemv_16r_sk_kernel(const uint8_t* __restrict__ w_tiles, const int32_t* __restrict__ q8_qs,
+                         const float2* __restrict__ q8_ds, void* __restrict__ out, int rows,
+@@ -146,7 +148,7 @@ s8tc_gemv_16r_sk_kernel(const uint8_t* __restrict__ w_tiles, const int32_t* __re
+         acc[bt][3] = 0.0f;
+     }
+ 
+-    s8tc_accumulate_strided_k<Fmt, BT, IsM1, Warps, Evict, true>(
++    s8tc_accumulate_strided_k<Fmt, BT, IsM1, Warps, Evict, true, ForceTwoStage>(
+         tp, q8_qs_sub, q8_ds_sub, n_blks, wid, n_blks, loc_m, lane, gid, gth, wpol, acc);
+ 
+     if constexpr (IsM1) {
+@@ -477,6 +479,37 @@ void launch_s8tc_gemv_bt(const weights::Dense& w, int m, const int32_t* q8_qs, c
+                                   stream, pdl, w_bytes, q8_qs, q8_ds, out, w.rows, w.cols, m, epi));
+         } else {
+             const dim3 grid(gm, static_cast<unsigned>(n_tiles));
++            if constexpr (Fmt == weights::DenseFormat::q8_0 && BT == 1) {
++                static const bool orin_q8_2stage =
++                    env::integer_or("SEPPIA_ORIN_Q8_S8TC_2STAGE", 1) != 0;
++                const bool use_q8_2stage = (eff_sms <= 32) && orin_q8_2stage;
++                if (m == 1) {
++                    if (use_q8_2stage) {
++                        CUDA_CHECK(pdl_launch(
++                            s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, true, true>, grid,
++                            dim3(128), 0, stream, pdl, w_bytes, q8_qs, q8_ds, out, w.rows, w.cols,
++                            m, epi));
++                    } else {
++                        CUDA_CHECK(pdl_launch(
++                            s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, true, false>, grid,
++                            dim3(128), 0, stream, pdl, w_bytes, q8_qs, q8_ds, out, w.rows, w.cols,
++                            m, epi));
++                    }
++                    return;
++                }
++                if (use_q8_2stage) {
++                    CUDA_CHECK(pdl_launch(
++                        s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, false, true>, grid,
++                        dim3(128), 0, stream, pdl, w_bytes, q8_qs, q8_ds, out, w.rows, w.cols, m,
++                        epi));
++                } else {
++                    CUDA_CHECK(pdl_launch(
++                        s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, false, false>, grid,
++                        dim3(128), 0, stream, pdl, w_bytes, q8_qs, q8_ds, out, w.rows, w.cols, m,
++                        epi));
++                }
++                return;
++            }
+             if constexpr (BT == 1) {
+                 if (m == 1) {
+                     CUDA_CHECK(pdl_launch(s8tc_gemv_16r_sk_kernel<Fmt, 1, 4, OutF32, k_ev, true>,
 diff --git a/src/kernels/dense/s8tc_fused.cu b/src/kernels/dense/s8tc_fused.cu
 index dc29209e..1ff0b947 100644
 --- a/src/kernels/dense/s8tc_fused.cu
@@ -5349,7 +5436,7 @@ index fa6e6a45..bfa554ed 100644
              state_->ple_consumed_event[0].record(stream);
              state_->ple_dev_in_use[0] = true;
 diff --git a/src/models/qwen4/forward.cpp b/src/models/qwen4/forward.cpp
-index 4f9331c9..66178d78 100644
+index 4f9331c9..35f6e527 100644
 --- a/src/models/qwen4/forward.cpp
 +++ b/src/models/qwen4/forward.cpp
 @@ -22,6 +22,8 @@
@@ -5691,12 +5778,20 @@ index 4f9331c9..66178d78 100644
          bool next_q8 = false;
          const edit::Visit mlp_edit = edit_plan_.mlp_at(layer_idx);
          const float* const cvec_dir = mlp_edit.has_steer() ? mlp_edit.steer_vec : nullptr;
-@@ -2968,7 +3178,19 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2968,7 +3178,26 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const bool is_batch = (key.mode == StepKind::batch_verify);
      const bool is_solo_mega = (key.mode == StepKind::solo_drafter_mega);
      const bool is_deferred = (key.mode != StepKind::linear_decode);
+-    const bool use_tree_spec = (!is_batch && is_deferred && rows <= k_qwen4_max_tree_nodes);
 +    const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
-     const bool use_tree_spec = (!is_batch && is_deferred && rows <= k_qwen4_max_tree_nodes);
++    static const bool orin_gdn_linear_fast =
++        (cfg_.facts.cc_major == 8 && cfg_.facts.cc_minor == 7)
++            ? (env::integer_or("SEPPIA_ORIN_GDN_LINEAR_FAST", 1) != 0)
++            : (env::integer_or("SEPPIA_ORIN_GDN_LINEAR_FAST", 0) != 0);
++    const bool tree_verify_capable = (drafter_ != nullptr && drafter_->supports_tree_mode());
++    const bool use_tree_spec =
++        (!is_batch && is_deferred && rows <= k_qwen4_max_tree_nodes &&
++         (!orin_gdn_linear_fast || tree_verify_capable || is_solo_mega));
 +    const bool run_pre_ple = (key.stage != StepStage::post_ple);
 +    const bool run_post_ple = (key.stage != StepStage::pre_ple);
 +    const int layer_begin = run_pre_ple ? 0 : ple_layer;
@@ -5711,7 +5806,7 @@ index 4f9331c9..66178d78 100644
      const int capture_slots =
          is_batch ? std::min<int>({state_->max_slots, rows,
                                    std::max<int>(1, static_cast<int>(key.bucket_slots))})
-@@ -2983,7 +3205,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -2983,7 +3212,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const BatchStepSlots* const batch_slots_ptr = is_batch ? &batch_slots_val : nullptr;
  
      if (!c.is_measuring()) {
@@ -5720,7 +5815,7 @@ index 4f9331c9..66178d78 100644
              CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_mapped_dev(),
                                         sizeof(StepInDev), cudaMemcpyDefault, c.stream));
              cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-@@ -3030,11 +3252,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3030,11 +3259,14 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const int64_t* const pos_dev =
          is_batch ? nullptr : (state_->step_in_dev ? state_->step_in_dev->pos : nullptr);
  
@@ -5736,7 +5831,7 @@ index 4f9331c9..66178d78 100644
          auto sc = c.scope();
          nn::Tensor<__nv_bfloat16> emb_out{};
          if (weights_->embed_on_host) {
-@@ -3075,7 +3300,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3075,7 +3307,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
              : -1;
      bool bg_proj_launched = false;
  
@@ -5746,7 +5841,7 @@ index 4f9331c9..66178d78 100644
          run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                    hc_cache.enabled ? nullptr : next_layer_norm_w(il, model_.num_layers, true, rows),
                    hc_cache.enabled ? false : next_layer_wants_hc_q8(il, model_.num_layers, true, rows),
-@@ -3091,6 +3317,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3091,6 +3324,11 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          }
      }
  
@@ -5758,7 +5853,7 @@ index 4f9331c9..66178d78 100644
      static_assert(k_max_decode_m <= kernels::attn::k_gqa_max_m);
      const bool solo_seal_wide =
          !is_batch && is_deferred && kv::is_sealed(state_->kv_fmt) && rows > k_max_decode_m &&
-@@ -3100,6 +3331,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3100,6 +3338,8 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      if (!is_batch && !solo_seal_wide && !c.is_measuring()) {
          seal_step_all_layers(rows, bt0, c.stream);
      }
@@ -5767,7 +5862,7 @@ index 4f9331c9..66178d78 100644
  
      const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
      uint16_t* const head_taps = (last_slot >= 0) ? taps_out : nullptr;
-@@ -3109,6 +3342,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3109,6 +3349,7 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                              : nn::Tensor<const __nv_bfloat16>{},
                                nullptr, hc_q8_valid, false, head_taps, num_taps_, last_slot,
                                dummy_q8, hc_cache_ptr);
@@ -5775,7 +5870,7 @@ index 4f9331c9..66178d78 100644
  
      const auto use_s8tc_head = [&](int top_k) noexcept -> bool {
          return models::select_head_path(
-@@ -3125,6 +3359,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3125,6 +3366,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
      const auto emit_pruned_or_s8tc = [&](int top_k, int32_t* ids_dst, float* vals_dst) {
          auto sc = c.scope();
          if (use_s8tc_head(top_k)) {
@@ -5785,7 +5880,7 @@ index 4f9331c9..66178d78 100644
              auto ws = c.alloc_ws(kernels::dense::s8tc_q6k_topk_scratch_bytes(
                  rows, weights_->lm_head.cols, model_.vocab_size, top_k));
              if (!c.is_measuring()) {
-@@ -3143,6 +3380,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3143,6 +3387,9 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                       max_chunk, model_.vocab_size))
                                 : nn::Workspace{};
          if (c.is_measuring()) return;
@@ -5795,7 +5890,7 @@ index 4f9331c9..66178d78 100644
          const kernels::head::pruned::Workspace pws =
              need_wide_ws ? kernels::head::pruned::Workspace{wide_ws_buf.data, wide_ws_buf.bytes}
                           : state_->pruned_unembed.ws;
-@@ -3220,6 +3460,12 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3220,6 +3467,12 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                                              batch_slot_trees_dev);
              }
          }
@@ -5808,7 +5903,7 @@ index 4f9331c9..66178d78 100644
          if (!c.is_measuring()) {
              const kernels::SlotTreeCommit* const commits_dev =
                  batch_slot_trees_dev != nullptr ? state_->batch_sampler.slot_tree_commits_dev()
-@@ -3228,7 +3474,15 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3228,7 +3481,15 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                                         state_->batch_sampler.slot_accepted_tokens_dev(),
                                         commits_dev, capture_slots, c.stream);
          }
@@ -5824,7 +5919,7 @@ index 4f9331c9..66178d78 100644
          if (key.head_kind == StepHeadKind::pruned_argmax) {
              emit_pruned_or_s8tc(1,
                                  state_->step_out_dev ? state_->step_out_dev->argmax_tokens
-@@ -3237,8 +3491,10 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3237,8 +3498,10 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
          } else if (key.head_kind == StepHeadKind::pruned_topk) {
              emit_pruned_or_s8tc(k_graph_top_k, state_->dev_topk_ids, state_->dev_topk_vals);
          } else {
@@ -5835,7 +5930,7 @@ index 4f9331c9..66178d78 100644
  
          if (is_solo_mega && !c.is_measuring()) {
              const auto* tspec = state_->dev_tree_spec;
-@@ -3258,30 +3514,56 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
+@@ -3258,30 +3521,56 @@ void Qwen4Runtime::forward_step(nn::Ctx& c, const StepGraphKey& key,
                  &state_->step_in_dev->solo_args.commit_pos0, &out_dev->tree_commit.count,
                  &out_dev->tree_commit, taps_out != nullptr, taps_out, true, bt0, c.stream);
          }
@@ -5896,7 +5991,7 @@ index 4f9331c9..66178d78 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_in_dev, state_->step_io.in_host(),
                                     sizeof(StepInDev), cudaMemcpyHostToDevice, s));
          state_->ev_in_consumed.record(s);
-@@ -3300,14 +3582,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3300,14 +3589,15 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
      auto& metric = is_spec_metric ? perf::state().spec_graph : perf::state().decode_graph;
  
      model::GraphCaptureResult replay{};
@@ -5915,7 +6010,7 @@ index 4f9331c9..66178d78 100644
          const bool fb = (replay.status == model::GraphReplay::fallback);
          const char* const fb_reason = replay.error ? replay.error : "capture_fallback";
          if (key.mode == StepKind::solo_drafter_mega) {
-@@ -3328,8 +3611,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3328,8 +3618,8 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          emit_body();
      }
  
@@ -5926,7 +6021,7 @@ index 4f9331c9..66178d78 100644
          CUDA_CHECK(cudaMemcpyAsync(state_->step_io.out_host(), state_->step_out_dev,
                                     sizeof(StepOutDev), cudaMemcpyDeviceToHost, s));
      }
-@@ -3337,7 +3620,44 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
+@@ -3337,7 +3627,44 @@ model::GraphCaptureResult Qwen4Runtime::run_step_graph(const StepGraphKey& key,
          weights_->spill_moe->after_graph_launch(s);
          state_->pending_spill_settle_rows = static_cast<int>(key.bucket_rows);
      }
@@ -6201,7 +6296,7 @@ index 7dd2ff21..00b094ad 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..6edd4f97 100644
+index e18cfce6..afd4d68a 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,8 @@
@@ -6720,7 +6815,7 @@ index e18cfce6..6edd4f97 100644
                  queue_tree_meta(prop);
                  high_accept_streak = 0;
                  has_prev_sync_time = false;
-@@ -980,6 +1310,30 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -980,12 +1310,41 @@ SpecStats Qwen4Runtime::run_spec_decode(
              }
              for (int i = m; i < exec_rows; ++i) batch_tokens[static_cast<std::size_t>(i)] = 0;
  
@@ -6751,7 +6846,19 @@ index e18cfce6..6edd4f97 100644
              next_gdn_bank = state_->pending_gdn.cur_bank ^ 1;
              StepInDev& in = stage_deferred_in(round_pos, next_gdn_bank, m);
              for (int i = 0; i < exec_rows; ++i) {
-@@ -994,12 +1348,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+                 in.tokens[i] = batch_tokens[static_cast<std::size_t>(i)];
+             }
+-            if (exec_rows <= k_qwen4_max_tree_nodes) {
++            static const bool orin_gdn_linear_fast =
++                (cfg_.facts.cc_major == 8 && cfg_.facts.cc_minor == 7)
++                    ? (env::integer_or("SEPPIA_ORIN_GDN_LINEAR_FAST", 1) != 0)
++                    : (env::integer_or("SEPPIA_ORIN_GDN_LINEAR_FAST", 0) != 0);
++            if (exec_rows <= k_qwen4_max_tree_nodes &&
++                (!orin_gdn_linear_fast || supports_tree_verify)) {
+                 in.tree_spec = kernels::make_linear_tree_spec(exec_rows);
+                 for (int i = 0; i < exec_rows; ++i) {
+                     in.tree_spec.tokens[i] = batch_tokens[static_cast<std::size_t>(i)];
+@@ -994,12 +1353,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::TreeSpec), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -6767,7 +6874,7 @@ index e18cfce6..6edd4f97 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1011,6 +1365,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1011,6 +1370,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  use_fast_greedy ? StepHeadKind::pruned_argmax
                                  : (use_fast_topk ? StepHeadKind::pruned_topk
                                                   : StepHeadKind::dense_logits);
@@ -6781,7 +6888,7 @@ index e18cfce6..6edd4f97 100644
              solo_seal_wide = kv::is_sealed(state_->kv_fmt) && exec_rows > k_max_decode_m &&
                               paged_slot0 && state_->num_full > 0 && seal_wide_ready;
              if (solo_seal_wide) {
-@@ -1032,14 +1393,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1398,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -6807,7 +6914,7 @@ index e18cfce6..6edd4f97 100644
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
-@@ -1086,6 +1453,25 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1086,6 +1458,25 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          rng.counter -= static_cast<uint64_t>(m - (accepted + 1));
                      }
                  }
@@ -6833,7 +6940,7 @@ index e18cfce6..6edd4f97 100644
              } else {
                  const draft::Proposal clipped =
                      draft::bind_verify_proposal(prop, state_->dev_prop_tokens, k_draft, false);
-@@ -1123,10 +1509,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1123,10 +1514,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
                                             sizeof(kernels::head::AcceptResult),
                                             cudaMemcpyDeviceToHost, stream_.get()));
@@ -6874,7 +6981,7 @@ index e18cfce6..6edd4f97 100644
              }
              if (weights_->spill_moe != nullptr) {
                  weights_->spill_moe->settle_accepted(accepted + 1);
-@@ -1172,7 +1588,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1172,7 +1593,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
              for (int i = 0; i < raw_round_len; ++i) {
                  constraint->accept(committed[static_cast<std::size_t>(i)]);
                  constraint->commit();
@@ -6884,7 +6991,7 @@ index e18cfce6..6edd4f97 100644
                      round_len = i + 1;
                      break;
                  }
-@@ -1196,6 +1613,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1196,6 +1618,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
          stats.rounds += 1;
          stats.accepted_tokens += keep_round_acc;
          stats.generated_tokens += emit_n;
@@ -6911,7 +7018,7 @@ index e18cfce6..6edd4f97 100644
  
          const std::span<const int32_t> emit_span(committed.data(), static_cast<std::size_t>(emit_n));
          const bool pre_cancel = cancel.is_requested();
-@@ -1204,30 +1641,35 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1204,30 +1646,35 @@ SpecStats Qwen4Runtime::run_spec_decode(
          const bool pre_terminal = pre_cancel || hit_stop || hit_len || hit_ctx;
          const int keep_acc = pre_terminal ? std::max(0, emit_n - 1) : keep_round_acc;
  
@@ -6968,7 +7075,7 @@ index e18cfce6..6edd4f97 100644
          pos = round_pos + keep_acc + 1;
          state_->cur_pos = pos;
          if (!state_->host_slot_pos.empty()) state_->host_slot_pos[0] = pos;
-@@ -1248,6 +1690,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1248,6 +1695,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
              drafter.finish_round(
                  std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
                  nullptr, taps_dev, round_pos + 1, stream_.get());
@@ -6976,7 +7083,7 @@ index e18cfce6..6edd4f97 100644
              bool hit_cancel = pre_cancel || (on_tokens && !emit_span.empty() && !on_tokens(emit_span));
              stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len, hit_ctx);
              break;
-@@ -1271,10 +1714,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1271,10 +1719,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  std::span<const int16_t>(round_gdn_commit.path,
                                           static_cast<std::size_t>(round_len)));
          }

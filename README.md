@@ -6,17 +6,35 @@
 
 ---
 
-## 最新开发候选：`v0.8.3-orin32`（累计包含 `orin30` PR #623 + `orin31` Direct-PLE SLRU/Batch=128）
+## 最新开发候选：`v0.8.3-orin33`（GPU 算子深度优化：GDN 线性无树化 + Q8_0 s8tc 双级软件流水）
 
-`v0.8.3-orin32` 在 `v0.8.3-orin31`（Direct-PLE 2-segment SLRU + Direct-IO 批量上限 `128`）基础上，针对 Orin 板端阶段 A/B 实测数据新增 5 项零精度损失优化与全链路可观测性（均附环境变量回退开关，默认零新增显存/统一内存）：
+`v0.8.3-orin33` 在已通过 5 阶段全绿验收的 `v0.8.3-orin32`（`v0.8.3-orin3` 正式版候选基线）基础上，基于 `r=1..8` `SEPPIA_FWD_PROF=1` 拆解与 `205 GB/s` Roofline 逐桶审计，新增 **2 项零额外显存、严格无损的 SM87 GPU 算子优化**（均附环境变量回退开关，不新增 CUDA Graph 捕获键）：
 
-1. **Direct-PLE 零开销可观测性闭环**：在 `/v1/stats`（`ple_cache` 对象）与 `/metrics`（`seppia_ple_cache_*`、`seppia_ple_direct_batch_*`、`seppia_ple_wait_ms_total`）暴露 `hits`、`misses`、`disk_reads`、`bytes_read`、`evictions`、`protected_hits`、`probation_hits`、`promotions`、`demotions`、`direct_batch_submits`、`direct_batch_ops`、`direct_batch_avg`、`direct_batch_max`、`ple_wait_ms_total`。
-2. **线性验证 Direct-PLE 早提交重叠（`SEPPIA_PLE_EARLY_SUBMIT=1`）**：在 `split_ple` 路径下，拿到 draft tokens 后立即异步提交 `submit_ple_prefetch(0, ...)`，将 `O_DIRECT` SSD 读与 `stage_deferred_in` / H2D / `pre_ple`（Layer 0）全程重叠，压缩冷态 `ple_wait` 气泡；设 `0` 回退至 `orin31` 行为。
-3. **Hybrid Suffix 严格一致性门槛（`SEPPIA_DFLASH2_SUFFIX_STRICT=1`）**：在 `HybridDFlash2::lookup_override()` 要求 `count >= 2 && (total_ties <= 1 || is_unanimous() || match_len >= 12)`，避免重复 JSON 键在多分支歧义下覆盖 DFlash2（修复 `AGENT_JSON` `SUFFIX=1` 回退），同时保留 `CODE_EDIT` 收益；设 `0` 回退上游行为。
-4. **`r=1` GDN 计时拆分修复与 `moe_s8tc` L2 驱逐提示 A/B 开关（`SEPPIA_ORIN_S8TC_L2_EVICT=-1`）**：补齐非 deferred 路径 `fp_gdn_proj` / `fp_gdn_rec` 埋点，使 `SEPPIA_FWD_PROF=1` 在 `r=1` 下准确拆出 `gdn_proj / gdn_rec / gdn_out`；`SEPPIA_ORIN_S8TC_L2_EVICT` 默认 `-1`（保持 `policy.l2_evict_first`），支持 `0`（`none`）/ `1`（`first`）板端 A/B。
-5. **单禁约束下宽后缀实验开关（`SEPPIA_WIDE_SUFFIX_SINGLE_BAN=0`）**：默认关闭以守住 Orin `2.1 GiB` 内存红线；置 `1` 可在 `</think>` 后的 `post_close_ban` 阶段启用 `wide_suffix`（自动截断禁词并安全回退单禁命中），用于 `CODE_EDIT` 专项 A/B。
+1. **线性验证 GDN/QSA 去树化快速路径（`SEPPIA_ORIN_GDN_LINEAR_FAST=1`）**：当 `SEPPIA_DFLASH2_TREE=0`（Orin 永久默认）且处于 `solo_verify_only` 路径时，置 `use_tree_spec=false` 并跳过每轮 `make_linear_tree_spec` + `cudaMemcpyAsync(dev_tree_spec)` H2D。30 层 GDN 在 `r=2..8` 从 `24 KiB` 动态共享内存 + SMEM 卷积的 `tree_kernel` 切回零动态 SMEM、纯寄存器卷积（`h0/h1/h2`）的线性 `g16_kernel`，同步消除每层 `derive_gdn_tree_plan_to` 与 `load/save_slots_u64` 开销；10 层 QSA 切回纯线性因果注意力。设 `0` 回退 `orin32` 行为。
+2. **SM87 `Q8_0` 稠密 `s8tc` 双级软件预取流水线（`SEPPIA_ORIN_Q8_S8TC_2STAGE=1`）**：在 `src/kernels/dense/s8tc.cu` 中针对 `eff_sms <= 32` 且 `Fmt == Q8_0, BT == 1`（覆盖 `r=1..8` 的 30 层 `gdn_out`、10 层 `qsa_proj`、10 层 `qsa_out` 及 `Q8_0` HC 投影）启用无分支 2-stage 软件预取主循环（此前仅 `Q5_K` 与 `Step==16` 启用），提升 LPDDR5 访存隐藏度。设 `0` 回退旧版 1-stage 循环。
 
-> Orin 32 GB 实测固化基线：`--ple-cache 512M`（拒绝 `768M`）、`--quant vision=int4`（拒绝 `SEPPIA_VISION=dynamic`）、`SEPPIA_DFLASH2_TREE=0`、`SEPPIA_DFLASH2_SUFFIX=1`、`SEPPIA_PLE_CACHE_SLRU=1`、`SEPPIA_DIRECT_IO_BATCH=128`。
+---
+
+## 已通过全量板端验收：`v0.8.3-orin3` 正式基线（`v0.8.3-orin32` 5 阶段全绿归档）
+
+`v0.8.3-orin32`（Commit [`f169a6ea`](https://github.com/laoguodong/seppia-orin-sm87/commit/f169a6ea47ef63e50b1c6796fda25ddb3d6ed48c)、[CI Run 51890296917](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51890296917)、Artifact `17889890802`、`bin/seppia` SHA-256 `928045c8df04740d9a7d9d991eebdae0d422f2a4024a7ad362d9b4c384ed851a`、`MAX_GLIBC=2.30`）在 Orin 32 GB 实机 5 阶段验收中 **6 项硬性红线全部 PASS**，累计合入 `orin30`（PR #623 SealKV）+ `orin31`（Direct-PLE 2-segment SLRU & `BATCH=128`）+ `orin32`（PLE 早提交重叠、Suffix 严格门槛、全链路 `/v1/stats` & `/metrics` 可观测性），作为 **`v0.8.3-orin3` 正式版发布基线** 归档：
+
+- **6 项硬红线全 PASS**：`POST_LONG nvmap_used = 25,963,464K`（`<= 26,110,000K`）、`MemAvailable = 2,218 MiB (2.166 GiB)`（`>= 2.1 GiB`）、`evict/recapture/thrash = 0`、`head_prof` 全行宽 `r=1..8` 均为 `path=pruned_argmax fb=none`、`AGENT_JSON raw_valid=True, fenced=False, has_think=False`、PR #623 640t 连续 2 次 `exact_eq=True, garble=False`。
+- **默认全开实测（`--ple-cache 512M`）**：Core 5 **`107.71`**、Core 6 **`100.06`**、5 题暖态均值 **`80.26`**（历史新高）；`ZH_COLD 71.8`、`ZH_WARM 75.1`、`CODE_WARM 136.5`、`AGENT_JSON 135.8 (3.66)`、`MATH_WARM 133.5`、`PREFILL_4K 2133.9 / 57.7`、`VISION_QA 148.5(0.121s) / 168.7 / 168.8(0.107s)`、`LONG_2048 61.8 (t=0.3)`、`CODE_EDIT 206.8 (6.68, 2.703s)`。
+- **阶段 5A SLRU 真驱逐压测（`--ple-cache 64M / 479,344 slots`，`evictions=105,384 / 100,788`）**：`SLRU=1` vs `SLRU=0` → `hit_rate` **`68.90%` vs `59.57%`（`+9.33 pct`）**、`misses` `16,284` vs `21,174`（**`-23.1%`**）、`disk_reads / bytes_read` `16,235 / 65.45 MiB` vs `21,119 / 85.07 MiB`（**`-23.1%`**）、`ple_wait_ms_total` **`863.08ms` vs `1,023.06ms`（`-15.6%`**），5 题回探 `75.78` vs `75.50`（5/5 全胜）。
+- **分开关最终定型**：
+  - 保留默认开启：`SEPPIA_PLE_CACHE_SLRU=1`、`SEPPIA_DIRECT_IO_BATCH=128`、`SEPPIA_PLE_EARLY_SUBMIT=1`（`ZH_COLD ple_wait -5.9%`、`LONG_2048 -2.2%`）、`SEPPIA_DFLASH2_SUFFIX=1`、`SEPPIA_DFLASH2_SUFFIX_STRICT=1`（`AGENT_JSON +2.6 tok/s`，`CODE_EDIT 206.8` 无损）。
+  - 维持默认关闭/中性：`SEPPIA_ORIN_S8TC_L2_EVICT=-1`（Orin 小 L2 下 `1` vs `0` 差值 `<= 0.02ms`）、`SEPPIA_WIDE_SUFFIX_SINGLE_BAN=0`（`CODE_EDIT` 仅变 `N/A` 无增益）、`SEPPIA_DFLASH2_TREE=0`、`--ple-cache 512M`、`--quant vision=int4`。
+
+#### `v0.8.3-orin32` 完整 `r=1..8` 前向拆解（`SEPPIA_FWD_PROF=1`，单位 `ms`）
+
+| `rows` | `hc_attn` | `gdn_proj` | `gdn_rec` | `gdn_out` | `qsa_proj` | `qsa_attn` | `qsa_out` | `hc_mlp` | `moe_router` | `moe_s8tc` | `head` | `sum` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `r=1` | 1.631 | 3.615 | 1.191 | 2.062 | 1.352 | 0.364 | 0.727 | 1.617 | 1.074 | 4.511 | 1.474 | **20.330** |
+| `r=3` | 1.819 | 3.712 | 2.019 | 2.085 | 1.390 | 0.476 | 0.735 | 1.781 | 1.037 | 8.805 | 1.741 | **26.416** |
+| `r=4` | 1.825 | 3.719 | 2.304 | 2.089 | 1.392 | 0.512 | 0.735 | 1.788 | 1.029 | 10.475 | 1.704 | **28.424** |
+| `r=6` | 1.841 | 3.747 | 2.895 | 2.101 | 1.414 | 0.670 | 0.756 | 1.806 | 0.984 | 13.485 | 2.011 | **32.659** |
+| `r=8` | 1.856 | 3.851 | 3.483 | 2.102 | 1.418 | 0.834 | 0.762 | 1.828 | 0.941 | 16.056 | 2.092 | **36.279** |
 
 ---
 
@@ -113,6 +131,11 @@
 | `SEPPIA_DFLASH2_SEG_HYST` | `0` | 分段词表切档滞回模式（`0` 无滞回延迟，实测最优） | `1`（滞回防抖）、`2`（仅限步降级） |
 | `SEPPIA_DFLASH2_TREE` | `0` | 线性验证模式（Orin 16-SM 上 `1` 慢 9.8% 且内存跌破 `2.1 GiB`） | **不建议开启 `1`** |
 | `SEPPIA_DIRECT_IO_BATCH` | `128` | Direct-PLE `io_uring` 批量提交上限 | `64`（保守批量） |
+| `SEPPIA_PLE_CACHE_SLRU` | `1` | Direct-PLE 2-segment SLRU 抗扫描缓存策略（真驱逐命中率 `+9.33 pct`） | `0`（回退 FIFO/Clock） |
+| `SEPPIA_PLE_EARLY_SUBMIT` | `1` | 线性验证拿到草稿后立即异步提交 Direct-PLE `io_uring` 读 | `0`（回退 `orin31` 时序） |
+| `SEPPIA_DFLASH2_SUFFIX_STRICT` | `1` | Hybrid Suffix 严格一致性门槛，避免多分支歧义误覆盖 DFlash2 | `0`（回退上游行为） |
+| `SEPPIA_ORIN_GDN_LINEAR_FAST` | `1`（`orin33`） | `TREE=0` 线性验证切回无树 GDN/QSA 快速路径（0 动态 SMEM） | `0`（回退 `orin32` 树内核） |
+| `SEPPIA_ORIN_Q8_S8TC_2STAGE` | `1`（`orin33`） | `eff_sms <= 32` 下 `Q8_0` `BT=1` 启用 2-stage 软件预取主循环 | `0`（回退 1-stage） |
 | `SEPPIA_ORIN_M1_PLANE012` | `1` | 开启 `m=1` `pruned_unembed` 三平面融合（`pass1_plane012`） | `0`（回退 2-plane） |
 | `SEPPIA_ORIN_IQ4_UP` | `3` | 开启 IQ4_XS MoE 线程束共享输入 + 整数归约优化 | `0`（关闭） |
 | `SEPPIA_S8TC_NO_FUSE_WL` | 开启（`skip_fuse_wl=true`） | 避免 16-SM 上 s8tc 寄存器溢出降占用 | 设为 `0` 强制融合 |
@@ -179,6 +202,7 @@ bash scripts/prepare-seppia.sh seppia-src
 
 | 发布标签 | 内部版本 | 上游基线 | CI 构建记录 | 说明 |
 |---|---|---|---|---|
+| `v0.8.3-orin3`（候选归档） | `v0.8.3-orin32` | `2db56b2d` | [Run 51890296917](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51890296917) | **5 阶段全绿归档**：Direct-PLE SLRU + 早提交重叠 + Suffix 严格门槛 + `/v1/stats` & `/metrics` 全观测 |
 | **[v0.8.3-orin2](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin2)** | `v0.8.3-orin30` | `2db56b2d` | [Run 51875272460](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51875272460) | **当前正式推荐**：合入上游 PR #623 SealKV 32-token 漏洞修复 + `seg3` 分段词表 + 零回退 `m=1` 三平面融合 |
 | [v0.8.3-orin1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin1) | `v0.8.3-orin29` | `2db56b2d` | [Run 51870366510](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51870366510) | Qwen4 CJK 分段词表 `seg3` + Direct-PLE `batch=128` + 2.178 GiB 长文余量 |
 | [v0.8.3-orin-rc1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin-rc1) | `v0.8.3-orin25` | `2db56b2d` | [Run 51797802278](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51797802278) | v0.8.3 首个候选版：零回退 `pruned_unembed` + `m=1` 三平面融合 + 2.145 GiB 长文余量 |
