@@ -3109,7 +3109,7 @@ index 3fc4afcc..50ea04ea 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..5b8c9fb7 100644
+index a15d940f..942a7fda 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -3131,33 +3131,81 @@ index a15d940f..5b8c9fb7 100644
  #include <cstring>
  #include <vector>
  
-@@ -59,10 +62,23 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+@@ -59,10 +62,49 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
      }
  
      std::optional<draft::SuffixMatch> lookup_override(float temperature) const noexcept {
 -        if (temperature <= 0.0f) return strong_suffix_match(0.0f);
 +        static const bool strict_suffix = env::integer_or("SEPPIA_DFLASH2_SUFFIX_STRICT", 1) != 0;
++        static const int min_len = env::integer_or("SEPPIA_DFLASH2_SUFFIX_MIN_LEN", 0);
++        static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
++        auto emit_trace = [&](const draft::SuffixMatch& m, const char* decision) noexcept {
++            if (draft_trace) {
++                std::fprintf(stderr,
++                             "[dflash2_suffix] %s ml=%d cnt=%d sup=%d ties=%d unan=%d corpus=%d\n",
++                             decision, m.match_len, m.count, m.support, m.total_ties,
++                             m.is_unanimous() ? 1 : 0, m.from_corpus ? 1 : 0);
++            }
++        };
 +        if (temperature <= 0.0f) {
 +            auto match = strong_suffix_match(0.0f);
-+            if (!match.has_value() || !strict_suffix) return match;
-+            if (match->count >= 2 &&
-+                (match->total_ties <= 1 || match->is_unanimous() || match->match_len >= 12)) {
++            if (!match.has_value()) return std::nullopt;
++            if (min_len > 0 && match->match_len < min_len) {
++                emit_trace(*match, "skip_min_len");
++                return std::nullopt;
++            }
++            if (!strict_suffix) {
++                emit_trace(*match, "override");
 +                return match;
 +            }
++            if (match->count >= 2 &&
++                (match->total_ties <= 1 || match->is_unanimous() || match->match_len >= 12)) {
++                emit_trace(*match, "override");
++                return match;
++            }
++            emit_trace(*match, "skip_strict");
 +            return std::nullopt;
 +        }
          const draft::SuffixMatch m =
              solo_suffix().lookup(std::min(inner_.max_tokens(), draft::k_suffix_max_tokens));
 -        if (m.count >= 2 && m.match_len >= k_suffix_t1_min_len) return m;
 +        if (m.count >= 2 && m.match_len >= k_suffix_t1_min_len) {
++            if (min_len > 0 && m.match_len < min_len) {
++                emit_trace(m, "skip_min_len");
++                return std::nullopt;
++            }
 +            if (!strict_suffix || m.total_ties <= 1 || m.is_unanimous() || m.match_len >= 12) {
++                emit_trace(m, "override");
 +                return m;
 +            }
++            emit_trace(m, "skip_strict");
 +        }
          return std::nullopt;
      }
  
-@@ -238,7 +254,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
+@@ -135,6 +177,10 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+         const int wide_k =
+             draft::lookup_wide_suffix(solo_suffix(), aimd_, wide_max_tokens_, wide_probe, 0.0f);
+         if (wide_k >= 15) {
++            static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
++            if (draft_trace) {
++                std::fprintf(stderr, "[dflash2_suffix] wide_override k=%d\n", wide_k);
++            }
+             return inner_.override_proposal(
+                 std::span<const int32_t>(
+                     wide_probe.data(),
+@@ -186,6 +232,10 @@ class HybridDFlash2 final : public models::SuffixHybridMixin<DFlash2> {
+         const int wide_k =
+             draft::lookup_wide_suffix(solo_suffix(), aimd_, wide_max_tokens_, wide_probe, 0.0f);
+         if (wide_k >= 15) {
++            static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
++            if (draft_trace) {
++                std::fprintf(stderr, "[dflash2_suffix] wide_override k=%d\n", wide_k);
++            }
+             const int commit_rows = static_cast<int>(verified_tokens.size());
+             const int commit_start = first_verified_pos - 1;
+             if (verified_taps_bf16_dev != nullptr) {
+@@ -238,7 +288,9 @@ draft::Proposal DFlash2::make_proposal(bool stochastic) const noexcept {
      draft::Proposal p{};
      p.mode = draft::Mode::greedy_only;
      p.tokens_dev = params_dev_->draft_tokens;
@@ -3168,7 +3216,7 @@ index a15d940f..5b8c9fb7 100644
      p.count_dev = &params_dev_->draft_count;
      p.max_tokens = max_tokens_;
      p.host_count = -1;
-@@ -271,6 +289,7 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -271,6 +323,7 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
                                  : ((valid_vocab_ > 512) ? (valid_vocab_ - 512) : valid_vocab_);
      const int ring_mask =
          (exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots) - 1;
@@ -3176,7 +3224,7 @@ index a15d940f..5b8c9fb7 100644
      for (int32_t raw_id : tokens) {
          const int32_t id = draft::sanitize_token_id(raw_id, cfg_.mask_token_id);
          if (id < 0 || id >= valid_vocab_) continue;
-@@ -281,45 +300,84 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
+@@ -281,45 +334,84 @@ void DFlash2::observe_tokens(std::span<const int32_t> tokens) noexcept {
          if (!is_special) {
              win_pos_ = (win_pos_ + 1) & 31;
              if (obs_count_ < 32) ++obs_count_;
@@ -3290,7 +3338,7 @@ index a15d940f..5b8c9fb7 100644
  }
  
  void DFlash2::sync_active_shortlist(Stream stream) {
-@@ -511,10 +569,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
+@@ -511,10 +603,12 @@ void DFlash2::launch_draft(int32_t anchor_token, const int32_t* anchor_dev, int
      sync_active_shortlist(stream);
      const SuffixHint hint = suffix_hint_;
      suffix_hint_ = {};
@@ -3304,7 +3352,7 @@ index a15d940f..5b8c9fb7 100644
      if (use_tree) {
          const int max_nodes_tier = (target_nodes <= 16) ? 0 : 1;
          if (use_cuda_graphs_ && graph_ready_) {
-@@ -551,7 +611,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
+@@ -551,7 +645,7 @@ void DFlash2::rebuild_hot_mask() noexcept {
      const int pruned_tiers = num_tiers_ - 1;
      const int hot_slots = exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
      const int id_limit = exl3_strip_mode_ ? total_strips_ : valid_vocab_;
@@ -3313,7 +3361,7 @@ index a15d940f..5b8c9fb7 100644
      for (int t = 0; t < pruned_tiers; ++t) {
          const uint8_t bit = static_cast<uint8_t>(1u << t);
          const auto& ring = hot_ring_[static_cast<std::size_t>(t)];
-@@ -573,6 +633,11 @@ void DFlash2::reset(Stream stream) {
+@@ -573,6 +667,11 @@ void DFlash2::reset(Stream stream) {
      preprojected_rows_ = 0;
      preprojected_row_index_count_ = 0;
      has_checkpoint_ = false;
@@ -3325,7 +3373,7 @@ index a15d940f..5b8c9fb7 100644
      obs_count_ = 0;
      win_pos_ = 0;
      miss_mask_.fill(0u);
-@@ -583,7 +648,7 @@ void DFlash2::reset(Stream stream) {
+@@ -583,7 +682,7 @@ void DFlash2::reset(Stream stream) {
              exl3_strip_mode_ ? k_exl3_shortlist_hot_strips : k_shortlist_hot_slots;
          for (int t = 0; t < pruned_tiers; ++t) {
              const ShortlistTier& st = tiers_[static_cast<std::size_t>(t)];
@@ -3334,7 +3382,7 @@ index a15d940f..5b8c9fb7 100644
              for (int s = 0; s < hot_slots; ++s) {
                  hot_ring_[static_cast<std::size_t>(t)][static_cast<std::size_t>(s)] = base + s;
              }
-@@ -597,6 +662,7 @@ void DFlash2::reset(Stream stream) {
+@@ -597,6 +696,7 @@ void DFlash2::reset(Stream stream) {
  void DFlash2::note_prompt(std::span<const int32_t> tokens, const uint16_t* taps_bf16_dev,
                            int start_token_pos, Stream stream) {
      last_stream_ = stream;
@@ -3342,7 +3390,7 @@ index a15d940f..5b8c9fb7 100644
      if (tokens.empty()) return;
      observe_tokens(tokens);
      if (taps_bf16_dev == nullptr) return;
-@@ -625,6 +691,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -625,6 +725,9 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
      observe_tokens(verified_tokens);
  
      const int commit_rows = static_cast<int>(verified_tokens.size());
@@ -3352,7 +3400,7 @@ index a15d940f..5b8c9fb7 100644
      const int commit_start = first_verified_pos - 1;
      const int next_pos = commit_start + commit_rows;
      last_stream_ = stream;
-@@ -690,7 +759,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -690,7 +793,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3362,7 +3410,7 @@ index a15d940f..5b8c9fb7 100644
          } else {
              const int32_t safe_anchor = draft::sanitize_token_id(verified_tokens.back(), cfg_.mask_token_id);
              SEPPIA_CHECK(safe_anchor >= 0 && safe_anchor < cfg_.vocab_size,
-@@ -710,7 +780,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
+@@ -710,7 +814,8 @@ draft::Proposal DFlash2::advance(std::span<const int32_t> verified_tokens,
                                          sampling_top_k_, sampling_top_p_, seed,
                                          use_tree ? tree_temp_ : 0.0f, tree_depth_decay_,
                                          tree_max_width_, hint, 0, cfg_.vocab_size, target_nodes,
@@ -3372,7 +3420,7 @@ index a15d940f..5b8c9fb7 100644
          }
          sync_active_shortlist(stream);
          commit_graphs_[static_cast<std::size_t>(commit_rows - 1)].launch(stream);
-@@ -878,13 +949,13 @@ void DFlash2::save_checkpoint(Stream stream) {
+@@ -878,13 +983,13 @@ void DFlash2::save_checkpoint(Stream stream) {
      ckpt_shortlist_ = {active_tier_, obs_count_, win_pos_, miss_mask_, hot_cursor_, hot_ring_};
  
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3388,7 +3436,7 @@ index a15d940f..5b8c9fb7 100644
      ckpt_ctx_meta_.push_back(checkpoint_length_);
      ckpt_ctx_meta_.push_back(pruned_tiers);
      ckpt_ctx_meta_.push_back(ckpt_shortlist_.active_tier);
-@@ -910,7 +981,10 @@ void DFlash2::restore_checkpoint(Stream stream) {
+@@ -910,7 +1015,10 @@ void DFlash2::restore_checkpoint(Stream stream) {
      CUDA_CHECK(
          cudaMemcpyAsync(kv_ring_base_, checkpoint_buf_, kv_ring_bytes_, cudaMemcpyDeviceToDevice, stream));
      length_ = checkpoint_length_;
@@ -3399,7 +3447,7 @@ index a15d940f..5b8c9fb7 100644
      obs_count_ = ckpt_shortlist_.obs_count;
      win_pos_ = ckpt_shortlist_.win_pos;
      miss_mask_ = ckpt_shortlist_.miss_mask;
-@@ -932,14 +1006,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
+@@ -932,14 +1040,14 @@ std::span<const int32_t> DFlash2::context_tokens() const noexcept { return ckpt_
  bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& out_length,
                                      ShortlistState& out_state) const noexcept {
      constexpr int32_t k_df2_meta_magic = 0x44463231;
@@ -3416,7 +3464,7 @@ index a15d940f..5b8c9fb7 100644
      const int ckpt_len = ctx_tokens[2];
      const int pruned = ctx_tokens[3];
      const int tier = ctx_tokens[4];
-@@ -965,6 +1039,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
+@@ -965,6 +1073,9 @@ bool DFlash2::parse_checkpoint_meta(std::span<const int32_t> ctx_tokens, int& ou
              if (id < -1 || id >= id_limit) return false;
              parsed.hot_ring[tu][static_cast<std::size_t>(s)] = id;
          }
@@ -6201,7 +6249,7 @@ index 7dd2ff21..00b094ad 100644
  
  void Qwen4Runtime::reset_state() {
 diff --git a/src/models/qwen4/spec.cpp b/src/models/qwen4/spec.cpp
-index e18cfce6..6edd4f97 100644
+index e18cfce6..37038747 100644
 --- a/src/models/qwen4/spec.cpp
 +++ b/src/models/qwen4/spec.cpp
 @@ -2,6 +2,8 @@
@@ -6520,19 +6568,21 @@ index e18cfce6..6edd4f97 100644
      draft::Proposal prop = drafter.propose(anchor, pos, sampler.params.temperature,
                                             next_draft_seed(), stream_.get());
      queue_tree_meta(prop);
-@@ -442,6 +684,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -442,6 +684,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
  
      std::array<int32_t, k_max_step_rows + 1> batch_tokens{};
      std::array<int32_t, k_max_step_rows + 1> committed{};
 +    PhaseProfiler phase_prof{};
 +    static const bool draft_trace_on = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
++    static const int draft_trace_limit =
++        std::max(1, env::integer_or("SEPPIA_DRAFT_TRACE_LIMIT", 15));
 +    std::array<float, k_max_decode_m> trace_confs{};
 +    int trace_conf_n = 0;
 +    int trace_m = 0;
  
      auto stage_deferred_in = [&](int round_pos, int next_bank, int active_rows) -> StepInDev& {
          wait_step_in_consumed();
-@@ -590,6 +837,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -590,6 +839,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
              }
              anchor = post_tok;
              sync_tree_mode(supports_tree_verify && !constraint->is_active());
@@ -6540,7 +6590,7 @@ index e18cfce6..6edd4f97 100644
              prop = drafter.propose(anchor, pos, sampler.params.temperature, next_draft_seed(),
                                     stream_.get());
              queue_tree_meta(prop);
-@@ -612,7 +860,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -612,7 +862,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
          constexpr int k_cascade_bucket = draft::DraftPolicy::k_cascade_bucket_rows;
          const SoloConstraintGate pre_gate = eval_solo_constraint_gate(
              constraint, rem_gen, k_max_decode_m, k_min_wide_draft_tokens, k_cascade_bucket);
@@ -6554,7 +6604,7 @@ index e18cfce6..6edd4f97 100644
          const bool use_fast_greedy = !constrain_round && supports_fast_greedy;
          const bool use_fast_topk = !constrain_round && supports_fast_topk;
          const bool round_tree_ok = !constrain_round && supports_tree_verify;
-@@ -624,12 +877,28 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -624,12 +879,28 @@ SpecStats Qwen4Runtime::run_spec_decode(
              .allow_sampled = use_fast_topk,
          };
          std::array<int32_t, k_max_step_rows> wide_draft{};
@@ -6587,7 +6637,7 @@ index e18cfce6..6edd4f97 100644
          const bool is_wide = (wide_k >= wide_policy.min_wide_draft_tokens);
          if (is_wide) {
              perf::state().record_wide_suffix(true);
-@@ -739,6 +1008,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -739,6 +1010,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
  
          int accepted = 0;
          int32_t next_tok = 0;
@@ -6595,7 +6645,7 @@ index e18cfce6..6edd4f97 100644
          int wide_proposed = 0;
          bool tree_ctx_preproj = false;
          bool solo_seal_wide = false;
-@@ -874,7 +1144,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -874,7 +1146,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                                        stream_.get());
                  const bool may_activate_linear =
                      constraint != nullptr && constraint->may_activate_within(k_draft);
@@ -6605,13 +6655,13 @@ index e18cfce6..6edd4f97 100644
                      k_draft > 0) {
                      k_draft = clip_constrained_draft(
                          constraint, std::span<const int32_t>(state_->host_draft_tokens_pinned,
-@@ -882,6 +1153,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -882,6 +1155,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  }
              }
  
 +            trace_conf_n = 0;
 +            trace_m = k_draft + 1;
-+            if (draft_trace_on && stats.rounds < 15 && prop.confidences_dev != nullptr &&
++            if (draft_trace_on && stats.rounds < draft_trace_limit && prop.confidences_dev != nullptr &&
 +                !is_wide && !is_cascade) {
 +                const int want = std::min<int>(std::max(k_draft, 1), k_max_decode_m - 1);
 +                if (want > 0 && want <= prop.max_tokens) {
@@ -6626,7 +6676,7 @@ index e18cfce6..6edd4f97 100644
              if (k_draft == 0) {
                  flush_pending_gdn_if_needed(stream_.get());
                  int32_t single_tok = 0;
-@@ -890,9 +1175,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -890,9 +1177,18 @@ SpecStats Qwen4Runtime::run_spec_decode(
                      set_inputs(tok_arr, round_pos);
                      ensure_kv_capacity(round_pos + 1);
                      stage_embed_if_host(tok_arr);
@@ -6646,7 +6696,7 @@ index e18cfce6..6edd4f97 100644
                      }
                      const StepGraphKey key{
                          1,
-@@ -901,7 +1195,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -901,7 +1197,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          current_step_flags(paged_slot0, wants_sparse_qsa(round_pos + 1), false),
                          1,
                      };
@@ -6663,7 +6713,7 @@ index e18cfce6..6edd4f97 100644
                      if (use_fast_greedy) {
                          cuda::sync_download(stream_.get());
                          state_->step_in_in_flight = false;
-@@ -921,11 +1223,29 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -921,11 +1225,29 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          state_->ple_consumed_event[0].record(stream_.get());
                          state_->ple_dev_in_use[0] = true;
                      }
@@ -6693,11 +6743,11 @@ index e18cfce6..6edd4f97 100644
                      const float* logits = decode_logits(anchor, round_pos);
                      pos = round_pos + 1;
                      single_tok = sample_token_host(*state_, model_.vocab_size, stream_.get(),
-@@ -939,6 +1259,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -939,6 +1261,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  modifier.commit(std::span<const int32_t>(&single_tok, 1), stream_.get());
                  ++stats.generated_tokens;
                  ++stats.rounds;
-+                if (draft_trace_on && stats.rounds <= 15) {
++                if (draft_trace_on && stats.rounds <= draft_trace_limit) {
 +                    log_draft_trace_round(stats.rounds, 1, 0,
 +                                          std::span<const float>(trace_confs.data(),
 +                                                                 static_cast<std::size_t>(trace_conf_n)),
@@ -6706,7 +6756,7 @@ index e18cfce6..6edd4f97 100644
                  const bool hit_stop = is_stop_token(single_tok, stop_ids);
                  const bool hit_len = stats.generated_tokens >= max_new_tokens;
                  const bool hit_ctx = pos >= state_->max_ctx;
-@@ -953,9 +1279,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -953,9 +1281,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  anchor = single_tok;
                  sync_tree_mode(supports_tree_verify &&
                                 !(constraint != nullptr && constraint->is_active()));
@@ -6720,7 +6770,7 @@ index e18cfce6..6edd4f97 100644
                  queue_tree_meta(prop);
                  high_accept_streak = 0;
                  has_prev_sync_time = false;
-@@ -980,6 +1310,30 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -980,6 +1312,30 @@ SpecStats Qwen4Runtime::run_spec_decode(
              }
              for (int i = m; i < exec_rows; ++i) batch_tokens[static_cast<std::size_t>(i)] = 0;
  
@@ -6751,7 +6801,7 @@ index e18cfce6..6edd4f97 100644
              next_gdn_bank = state_->pending_gdn.cur_bank ^ 1;
              StepInDev& in = stage_deferred_in(round_pos, next_gdn_bank, m);
              for (int i = 0; i < exec_rows; ++i) {
-@@ -994,12 +1348,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -994,12 +1350,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::TreeSpec), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -6767,7 +6817,7 @@ index e18cfce6..6edd4f97 100644
              }
              if (m <= k_max_decode_m) {
                  CUDA_CHECK(cudaMemcpyAsync(state_->dev_prop_tokens, state_->host_draft_tokens_pinned,
-@@ -1011,6 +1365,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1011,6 +1367,13 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  use_fast_greedy ? StepHeadKind::pruned_argmax
                                  : (use_fast_topk ? StepHeadKind::pruned_topk
                                                   : StepHeadKind::dense_logits);
@@ -6781,7 +6831,7 @@ index e18cfce6..6edd4f97 100644
              solo_seal_wide = kv::is_sealed(state_->kv_fmt) && exec_rows > k_max_decode_m &&
                               paged_slot0 && state_->num_full > 0 && seal_wide_ready;
              if (solo_seal_wide) {
-@@ -1032,14 +1393,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1032,14 +1395,20 @@ SpecStats Qwen4Runtime::run_spec_decode(
                                             sizeof(kernels::SlotInput), cudaMemcpyHostToDevice,
                                             stream_.get()));
              }
@@ -6807,7 +6857,7 @@ index e18cfce6..6edd4f97 100644
              if (overlap_ctx_proj && drafter_ != nullptr && state_->dev_taps != nullptr) {
                  drafter_->note_context_preprojected(state_->dev_taps, exec_rows);
              }
-@@ -1086,6 +1453,25 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1086,6 +1455,25 @@ SpecStats Qwen4Runtime::run_spec_decode(
                          rng.counter -= static_cast<uint64_t>(m - (accepted + 1));
                      }
                  }
@@ -6833,7 +6883,7 @@ index e18cfce6..6edd4f97 100644
              } else {
                  const draft::Proposal clipped =
                      draft::bind_verify_proposal(prop, state_->dev_prop_tokens, k_draft, false);
-@@ -1123,10 +1509,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1123,10 +1511,40 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
                                             sizeof(kernels::head::AcceptResult),
                                             cudaMemcpyDeviceToHost, stream_.get()));
@@ -6874,7 +6924,7 @@ index e18cfce6..6edd4f97 100644
              }
              if (weights_->spill_moe != nullptr) {
                  weights_->spill_moe->settle_accepted(accepted + 1);
-@@ -1172,7 +1588,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1172,7 +1590,8 @@ SpecStats Qwen4Runtime::run_spec_decode(
              for (int i = 0; i < raw_round_len; ++i) {
                  constraint->accept(committed[static_cast<std::size_t>(i)]);
                  constraint->commit();
@@ -6884,11 +6934,11 @@ index e18cfce6..6edd4f97 100644
                      round_len = i + 1;
                      break;
                  }
-@@ -1196,6 +1613,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1196,6 +1615,26 @@ SpecStats Qwen4Runtime::run_spec_decode(
          stats.rounds += 1;
          stats.accepted_tokens += keep_round_acc;
          stats.generated_tokens += emit_n;
-+        if (draft_trace_on && stats.rounds <= 15) {
++        if (draft_trace_on && stats.rounds <= draft_trace_limit) {
 +            const int cur_m = is_tree ? tree_m : trace_m;
 +            const int drafted_n = is_tree ? std::max(0, keep_round_acc) : std::max(0, trace_m - 1);
 +            char stop_buf[32];
@@ -6911,7 +6961,7 @@ index e18cfce6..6edd4f97 100644
  
          const std::span<const int32_t> emit_span(committed.data(), static_cast<std::size_t>(emit_n));
          const bool pre_cancel = cancel.is_requested();
-@@ -1204,30 +1641,35 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1204,30 +1643,35 @@ SpecStats Qwen4Runtime::run_spec_decode(
          const bool pre_terminal = pre_cancel || hit_stop || hit_len || hit_ctx;
          const int keep_acc = pre_terminal ? std::max(0, emit_n - 1) : keep_round_acc;
  
@@ -6968,7 +7018,7 @@ index e18cfce6..6edd4f97 100644
          pos = round_pos + keep_acc + 1;
          state_->cur_pos = pos;
          if (!state_->host_slot_pos.empty()) state_->host_slot_pos[0] = pos;
-@@ -1248,6 +1690,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1248,6 +1692,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
              drafter.finish_round(
                  std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
                  nullptr, taps_dev, round_pos + 1, stream_.get());
@@ -6976,7 +7026,7 @@ index e18cfce6..6edd4f97 100644
              bool hit_cancel = pre_cancel || (on_tokens && !emit_span.empty() && !on_tokens(emit_span));
              stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len, hit_ctx);
              break;
-@@ -1271,10 +1714,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
+@@ -1271,10 +1716,12 @@ SpecStats Qwen4Runtime::run_spec_decode(
                  std::span<const int16_t>(round_gdn_commit.path,
                                           static_cast<std::size_t>(round_len)));
          }
