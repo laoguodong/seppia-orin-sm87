@@ -6,12 +6,14 @@
 
 ---
 
-## 最新开发候选：`v0.8.3-orin33`（GPU 算子深度优化：GDN 线性无树化 + Q8_0 s8tc 双级软件流水）
+## `v0.8.3-orin33` 消融结论与回退归档（晋级 `v0.8.3-orin32` 为 `v0.8.3-orin3` 正式基线）
 
-`v0.8.3-orin33` 在已通过 5 阶段全绿验收的 `v0.8.3-orin32`（`v0.8.3-orin3` 正式版候选基线）基础上，基于 `r=1..8` `SEPPIA_FWD_PROF=1` 拆解与 `205 GB/s` Roofline 逐桶审计，新增 **2 项零额外显存、严格无损的 SM87 GPU 算子优化**（均附环境变量回退开关，不新增 CUDA Graph 捕获键）：
+`v0.8.3-orin33`（Commit `c3c5c7a9` / CI Run `51904959122`）的两项 SM87 算子实验经 Orin 32 GB 三臂消融（`A 0/0`、`B 1/0`、`C 1/1`）实测，**已彻底回退至 6/6 红线全 PASS 的 `v0.8.3-orin32`（`patch_sha256=990a51aede5bb8531865f76d2fc88d2f601d7190751df15ea7c68eb1145827b2`）**：
 
-1. **线性验证 GDN/QSA 去树化快速路径（`SEPPIA_ORIN_GDN_LINEAR_FAST=1`）**：当 `SEPPIA_DFLASH2_TREE=0`（Orin 永久默认）且处于 `solo_verify_only` 路径时，置 `use_tree_spec=false` 并跳过每轮 `make_linear_tree_spec` + `cudaMemcpyAsync(dev_tree_spec)` H2D。30 层 GDN 在 `r=2..8` 从 `24 KiB` 动态共享内存 + SMEM 卷积的 `tree_kernel` 切回零动态 SMEM、纯寄存器卷积（`h0/h1/h2`）的线性 `g16_kernel`，同步消除每层 `derive_gdn_tree_plan_to` 与 `load/save_slots_u64` 开销；10 层 QSA 切回纯线性因果注意力。设 `0` 回退 `orin32` 行为。
-2. **SM87 `Q8_0` 稠密 `s8tc` 双级软件预取流水线（`SEPPIA_ORIN_Q8_S8TC_2STAGE=1`）**：在 `src/kernels/dense/s8tc.cu` 中针对 `eff_sms <= 32` 且 `Fmt == Q8_0, BT == 1`（覆盖 `r=1..8` 的 30 层 `gdn_out`、10 层 `qsa_proj`、10 层 `qsa_out` 及 `Q8_0` HC 投影）启用无分支 2-stage 软件预取主循环（此前仅 `Q5_K` 与 `Step==16` 启用），提升 LPDDR5 访存隐藏度。设 `0` 回退旧版 1-stage 循环。
+1. **`SEPPIA_ORIN_Q8_S8TC_2STAGE`（已移除）**：三臂 5/5 `exact_eq=True` 严格无损，但在 Orin SM87 16 SMs 下 2-stage 预取增加寄存器压力，导致 `FWD_PROF` 全行宽负优化（`r=3..8 +0.035~0.063ms`）、Core 5 `-0.21`、`CODE_EDIT -1.0 tok/s`。
+2. **`SEPPIA_ORIN_GDN_LINEAR_FAST`（已移除）**：
+   - GDN `128_g16_kernel` 在 `prev_n` deferred fold 前即调用 `init_conv_hist_solo`（拉长 `h0/h1/h2` 寄存器活跃期）并多一层 `base` 分块循环，Orin SM87 上反而比 `128_tree_kernel` 慢 `+0.025~0.140ms`（`r=8 +0.069ms`）。
+   - QSA `tree_attn_mask=nullptr` 触发 `gqa_decode_tc_dense_m_kernel`（`splits=16` + `gqa_reduce_splits_kernel` + FP16 反量化）替代 `gqa_decode_tc_coop_kernel`（`splits=2` + 融合 `cptc` MMA）；虽在 `CODE_EDIT`（`pos=640..1200`）因 4× KV 带宽复用提速 `-0.99ms/r`，但 `splits=16` 归约序与 FP16 路径差异在 4/5 确定性题（`t=0, seed=42`）引发贪心分叉，破坏红线 #6（`AGENT_JSON` 退化为 `` ```json `` 围栏、`CODE_WARM` 接受率 `3.62→2.74`、Core 5 `110.61→104.93`），并因懒加载额外 kernel 增加 `+6 MiB nvmap`。
 
 ---
 
