@@ -3109,7 +3109,7 @@ index 3fc4afcc..50ea04ea 100644
      std::array<cuda::Graph, k_max_shortlist_tiers> draft_graphs_{};
      std::array<std::array<cuda::Graph, 2>, k_max_shortlist_tiers> draft_tree_graphs_{};
 diff --git a/src/models/common/dflash2/forward.cpp b/src/models/common/dflash2/forward.cpp
-index a15d940f..942a7fda 100644
+index a15d940f..a979145f 100644
 --- a/src/models/common/dflash2/forward.cpp
 +++ b/src/models/common/dflash2/forward.cpp
 @@ -1,8 +1,10 @@
@@ -3137,7 +3137,7 @@ index a15d940f..942a7fda 100644
      std::optional<draft::SuffixMatch> lookup_override(float temperature) const noexcept {
 -        if (temperature <= 0.0f) return strong_suffix_match(0.0f);
 +        static const bool strict_suffix = env::integer_or("SEPPIA_DFLASH2_SUFFIX_STRICT", 1) != 0;
-+        static const int min_len = env::integer_or("SEPPIA_DFLASH2_SUFFIX_MIN_LEN", 0);
++        static const int min_len = env::integer_or("SEPPIA_DFLASH2_SUFFIX_MIN_LEN", 10);
 +        static const bool draft_trace = env::flag("SEPPIA_DRAFT_TRACE").value_or(false);
 +        auto emit_trace = [&](const draft::SuffixMatch& m, const char* decision) noexcept {
 +            if (draft_trace) {
