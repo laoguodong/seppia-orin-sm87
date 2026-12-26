@@ -6,68 +6,73 @@
 
 ---
 
-## 最新正式发布版：`v0.8.3-orin1`（基于 `v0.8.3-orin29`）
+## 最新正式发布版：`v0.8.3-orin2`（基于 `v0.8.3-orin30`）
 
-`v0.8.3-orin1` 基于上游 [`sfumato-ai/seppia@2db56b2d`](https://github.com/sfumato-ai/seppia/commit/2db56b2d330acfe5388029bdbba344bc5858c920) 与 Orin SM87 实测版本 `v0.8.3-orin29`（commit [`b4b309d9`](https://github.com/laoguodong/seppia-orin-sm87/commit/b4b309d952498b103556fd31032e0240f24801f8)，补丁 SHA-256 `fd22996f7c75515dd5993b9887ec7a59f4d3d60af2c3a38e4b9804724381ddd7`）。相比候选版 `v0.8.3-orin-rc1`（`orin25`）与上一代线上基线 `v0.8.0-orin2`，正式版在综合解码速度、中文/双语多场景吞吐与 256K 长上下文统一内存余量上均达到新高。
+`v0.8.3-orin2` 基于上游 [`sfumato-ai/seppia@2db56b2d`](https://github.com/sfumato-ai/seppia/commit/2db56b2d330acfe5388029bdbba344bc5858c920) 与 Orin SM87 实测版本 `v0.8.3-orin30`（commit [`53250120`](https://github.com/laoguodong/seppia-orin-sm87/commit/53250120aa8cd5207eeee002328cd96a0f982502)，补丁 SHA-256 `7e3a25d8245771e00c823bbc958d2a2722ef7684546e99858be69b3f9e02a923`）。在 `v0.8.3-orin1`（`orin29`）全部性能与内存红线保持零回退的基础上，定向合入了上游 **[PR #623](https://github.com/sfumato-ai/seppia/pull/623)（SealKV 32-token 未 seal 显存漏洞修复）**，彻底消除 `--quant kv=seal4` + DFlash2 宽验证 / 并发切回 solo 在跨越 368-token 边界时的长输出损坏与确定性漂移风险。
 
-- **发布页**：[v0.8.3-orin1 Release](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin1)
-- **CI 构建记录**：[构建 Run 51870366510](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51870366510)
+- **发布页**：[v0.8.3-orin2 Release](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin2)
+- **CI 构建记录**：[构建 Run 51875272460](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51875272460)
+- **关键校验值（SHA-256）**：
+  - `seppia-orin-sm87-linux-aarch64.tar.gz`：`a93f71d3d2a4c504bb1c3f1f4bde167ff38adb46b01ddf7741eea4d01adca999`
+  - `seppia-orin-sm87/bin/seppia`：`c31d0fad33c590a34a1cfa60ec29a3b1fde87adec71a62a2613001733b73f757`
 - **推荐启动参数**：
   ```sh
   --ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M
   ```
 
-### 板端实测对比（`v0.8.3-orin1` vs `v0.8.3-orin-rc1` vs `v0.8.0-orin2`）
+### 板端实测对比（`v0.8.3-orin2` vs `v0.8.3-orin1` vs `v0.8.3-orin-rc1` vs `v0.8.0-orin2`）
 
-测试平台：32 GB NVIDIA Orin（`Swap=0`），主模型 Qwen4 35B A3B（IQ4_XS），草稿模型 Quant Mind DFlash2，上下文上限 `262144`，KV 量化 `seal4`，Direct-PLE 缓存 `512M`。
+测试平台：32 GB NVIDIA Orin（`Swap=0`，`MAX_GLIBC=2.30 <= 2.31`），主模型 Qwen4 35B A3B（IQ4_XS），草稿模型 Quant Mind DFlash2，上下文上限 `262144`，KV 量化 `seal4`，Direct-PLE 缓存 `512M`。
 
-| 指标 | `v0.8.0-orin2` | `v0.8.3-orin-rc1` (`orin25`) | **`v0.8.3-orin1` (`orin29`)** |
-|---|---:|---:|---:|
-| Core 5 场景均速（tok/s） | 106.02 | 107.20 | **107.65** |
-| Core 6 场景均速（含 `LONG_2048`，tok/s） | — | 99.25 | **99.79** |
-| 5 题多场景均速（`ZH_WARM/TECH/PROSE/EN_MIX/LONG_512`） | — | 76.78（`seg0`） | **79.30**（**+2.52 tok/s**，`draft 2.65ms`） |
-| `AGENT_JSON` 裸 JSON（`raw_valid=True`，tok/s） | — | 131.6 | **135.5** |
-| `VISION_QA` #1 / #2 / #3（tok/s） | — | 145.0 / 166.3 / 166.5（0.108s） | **145.7 / 168.8 / 168.9**（**0.107s**） |
-| `LONG_2048`（`t=0.3`，tok/s） | — | 59.5 | **60.5**（`acc 1.18`） |
-| `r=1` 前向耗时 `sum` / `head`（ms） | 20.730 / 1.574 | 20.274 / 1.452 | **20.292 / 1.488**（`pruned_prof=1.434ms`） |
-| `pruned_unembed` 全行宽 `r=1..8` 回退 | — | `fb=none`（0 回退） | **`fb=none`（0 回退）** |
-| `POST_LONG nvmap_used`（红线 `<= 26.11M K`） | — | 25,978,508K | **25,963,464K** |
-| `POST_LONG MemAvailable`（红线 `>= 2.1 GiB`） | ~1.35 GiB | 2.145 GiB（2,196 MiB） | **2.178 GiB（2,230 MiB，+34 MiB）**，`evict=0` |
+| 指标 | `v0.8.0-orin2` | `v0.8.3-orin-rc1` (`orin25`) | `v0.8.3-orin1` (`orin29`) | **`v0.8.3-orin2` (`orin30`)** |
+|---|---:|---:|---:|---:|
+| Core 5 场景均速（tok/s） | 106.02 | 107.20 | 107.65 | **107.66** |
+| Core 6 场景均速（含 `LONG_2048`，tok/s） | — | 99.25 | 99.79 | **99.39** |
+| 5 题多场景均速（`ZH_WARM/TECH/PROSE/EN_MIX/LONG_512`） | — | 76.78（`seg0`） | 79.30（`draft 2.65ms`） | **80.02**（无 profile）/ **79.24**（`draft 2.65ms`） |
+| `AGENT_JSON` 裸 JSON（`raw_valid=True`，tok/s） | — | 131.6 | 135.5 | **135.5**（345t，`fenced=False`） |
+| `VISION_QA` #1 / #2 / #3（tok/s） | — | 145.0 / 166.3 / 166.5 | 145.7 / 168.8 / 168.9 | **145.9 / 168.8 / 169.0**（0.123/0.107s） |
+| `r=1` 前向耗时 `sum` / `head`（ms） | 20.730 / 1.574 | 20.274 / 1.452 | 20.292 / 1.488 | **20.306 / 1.486**（`pruned_prof=1.432ms`） |
+| `pruned_unembed` 全行宽 `r=1..8` 回退 | — | `fb=none`（0 回退） | `fb=none`（0 回退） | **`fb=none`（0 回退）** |
+| `POST_LONG nvmap_used`（红线 `<= 26.11M K`） | — | 25,978,508K | 25,963,464K | **25,963,464K** |
+| `POST_LONG MemAvailable`（红线 `>= 2.1 GiB`） | ~1.35 GiB | 2.145 GiB（2,196 MiB） | 2.178 GiB（2,230 MiB） | **2.167 GiB（2,219 MiB）**，`evict=0` |
 
-> 同机实测明细（`v0.8.3-orin1` 默认 `seg3 + HYST=0`）：`ZH_WARM 75.1`（`27.38ms`）、`CODE_WARM 135.5`、`AGENT_JSON 135.5`、`MATH_WARM 132.9`、`PREFILL_4K 2142.0 / 59.2`、`VISION_QA 145.7 / 168.8 / 168.9`、`LONG_2048 60.5`。
+> 同机实测明细（`v0.8.3-orin2` 默认 `seg3 + HYST=0`）：`ZH_WARM 75.1`、`CODE_WARM 135.5`、`AGENT_JSON 135.5`、`MATH_WARM 132.9`、`PREFILL_4K 2141.8 / 59.2`、`VISION_QA 145.9 / 168.8 / 169.0`、`LONG_2048 58.0`（`35.96ms/rnd`）。
+> PR #623 专项长代码验证（`temp=0, seed=42, max_tokens=640`，跨 368-token 边界）：Solo 连续 2 次输出逐字节完全一致（`122.0 / 127.3 tok/s`，`sha=6fec8c4277507766`，`exact_eq=True`，`garble=[]`）；并发 `Batch=2 → Solo` 切回探测 `640` tokens（`125.2 tok/s`，`accept=4.12/rnd`，`garble=[]`）零乱码、零崩溃。
 
 ---
 
-## `v0.8.3` 核心优化详解
+## `v0.8.3` 核心优化与修复详解
 
-相比 `v0.8.0-orin2`，`v0.8.3-orin1` 在上游 v0.8.3 架构基础上针对 Orin 16-SM（SM87）与 32 GB 统一内存做了六类深度优化：
+相比 `v0.8.0-orin2`，`v0.8.3-orin2` 在上游 v0.8.3 架构基础上针对 Orin 16-SM（SM87）与 32 GB 统一内存做了七类深度优化与关键修复：
 
-1. **Qwen4 248K CJK 分段词表 Shortlist（`orin26`–`orin29`）**
+1. **SealKV 32-token 未 seal 漏洞修复（`orin30`，上游 [PR #623](https://github.com/sfumato-ai/seppia/pull/623)）**
+   - 在 `include/seppia/kv.h` 引入 SSOT 函数 `kv::seal_pack_block_begin(tokens)` / `kv::seal_pack_block_end(tokens)`，并统一接入 `gqa_pack_paged.cu`、`pack_paged.cu` 与 `loop.cpp`（`ensure_sealkv_private_page`），补齐 32,776 组边界不变量 CPU 穷举单测。
+   - 彻底修复 `--quant kv=seal4` 下从 `solo_seal_wide`（DFlash2 宽验证）或 batch 切回 solo `m <= 8` 且跨越 336/368 tokens 时遗留 2 个未 seal block 的显存垃圾问题，确保长代码与长文生成的确定性与正确性。
+2. **Qwen4 248K CJK 分段词表 Shortlist（`orin26`–`orin29`）**
    - 默认启用 `SEPPIA_DFLASH2_SEGMENTS=3`（`seg3: 32768/119200/248320, q4=118688`）与 `SEPPIA_DFLASH2_SEG_HYST=0`。
    - 将 Qwen4 248K 词表中的英文前缀与高频 CJK 区间紧凑重排至 `q4=118688` 的 Q4 词表（相较传统 `prefix` 模式 `q4=196096` 减少约 39% 词表显存与访存带宽），并通过 CPU 单元测试完整验证 `mode=0..4` 无重叠、无越界与热区对齐。
-   - 板端 5 题多场景（`ZH_WARM / ZH_TECH / ZH_PROSE / ZH_EN_MIX / ZH_LONG_512`）实测均速 **`79.30 tok/s`**（相对 `seg0` 提升 **`+2.52 tok/s`**），同时 `POST_LONG MemAvailable` 再多出 **`+34 MiB`**（`2.178 GiB`）。
-   - 同时内置可选档位 `SEPPIA_DFLASH2_SEGMENTS=4`（`32768/149376/248320, q4=148864`，覆盖 `GAP1` 区间，适合极高比例生僻混合词场景）与 `SEPPIA_DFLASH2_SEGMENTS=0`（回退 `prefix` 模式），并支持 `SEPPIA_DRAFT_TRACE=1` 输出 `[dflash2_shortlist]` 切档与 `miss_tok` 区域诊断。
-2. **输出层 `pruned_unembed` 零回退与 `m=1` 三平面融合（`orin22`–`orin25`）**
+   - 同时内置可选档位 `SEPPIA_DFLASH2_SEGMENTS=4`（`32768/149376/248320, q4=148864`，覆盖 `GAP1` 区间）与 `SEPPIA_DFLASH2_SEGMENTS=0`（回退 `prefix` 模式），支持 `SEPPIA_DRAFT_TRACE=1` 输出 `[dflash2_shortlist]` 切档与 `miss_tok` 区域诊断。
+3. **输出层 `pruned_unembed` 零回退与 `m=1` 三平面融合（`orin22`–`orin25`）**
    - **恢复 `EmitProb=false` 快速路径**：对齐 SM87 贪心解码无概率输出路径。
    - **消除 `dense_lm_head` 误回退（`fb=none`）**：通过 `single_banned_token()` 快速路径直接处理 `ThinkingBudgetConstraint::Phase::post_close_ban`，避免此前 30%–67% 的调用回退到稠密 `dense_lm_head`。
    - **`m=1` 三平面融合流水线**：默认启用 `SEPPIA_ORIN_M1_PLANE012=1`，将 `m=1` 路由至 `pass1_plane012 + filter<3> + refine_plane3`，消除原 `m=1` 路径多余的 `refine_plane2` 扫描，板端实测稳定提速 **-0.190 ms/call**。
-3. **MoE `IQ4_XS` 权重重排与线程束融合（`SEPPIA_ORIN_IQ4_UP=3`）**
+4. **MoE `IQ4_XS` 权重重排与线程束融合（`SEPPIA_ORIN_IQ4_UP=3`）**
    - 默认开启 `SEPPIA_ORIN_IQ4_UP=3`：同一线程束共享输入读取并用整数归约合并部分和，启动时在内存中自动重排 IQ4_XS 索引（不改写磁盘 GGUF 文件），主模型权重、每 token 8 个专家及浮点累加顺序保持不变。
    - 板端同轮单变量对照（`IQ4_UP=3` vs `0`）实锤均值快 **-0.33 ms/spec_rnd**（逐轮 `-0.38 ~ -0.51 ms`）。
    - 同时保留 `skip_fuse_wl=true`（`SEPPIA_S8TC_NO_FUSE_WL`），防止 Orin 16-SM 上因寄存器压力过高导致 occupancy 下降。
-4. **DFlash2 投机解码自适应预算（SM87 默认调优）**
+5. **DFlash2 投机解码自适应预算（SM87 默认调优）**
    - 内置 Orin 实测最优投机解码参数：`step_cost=0.080`、`c0=0.76`、`p0_min=0.48`、`cum_floor=0.38`、`ema_gate=1.80`、`q4_smem=on`、`ckpt_slots=4/29`，在保证输出质量的同时最大化有效接受长度。
-5. **Direct-PLE 批量 `io_uring`、异步预热与 32 GB 统一内存保护**
+6. **Direct-PLE 批量 `io_uring`、异步预热与 32 GB 统一内存保护**
    - 默认启用 `SEPPIA_DIRECT_IO_BATCH=128`（Direct-PLE `io_uring` 批量提交）、`split_ple=true`、`warm_ple_anchor_cache_async` 以及 CUDA Graph 缓存上限 `step_graphs_.max_entries=12`。
-   - 配合 `--ple-io direct --ple-cache 512M` 与 `--quant kv=seal4,vision=int4`，在 `Swap=0` 的 32 GB Orin 上将长上下文 `nvmap_used` 稳定控制在 `25,963,464K`（`<= 26,110,000K`），`POST_LONG` 后仍保有 **`2.178 GiB`** 可用内存且 **`evict=0`**（`draft_ws=25.12 MiB`、`heap=340.3 MiB`）。
-6. **零开销前向分层剖析与草稿诊断（`SEPPIA_FWD_PROF=1` / `SEPPIA_DRAFT_TRACE=1`）**
+   - 配合 `--ple-io direct --ple-cache 512M` 与 `--quant kv=seal4,vision=int4`，在 `Swap=0` 的 32 GB Orin 上将长上下文 `nvmap_used` 稳定控制在 `25,963,464K`（`<= 26,110,000K`），`POST_LONG` 后仍保有 **`2.167 GiB`** 可用内存且 **`evict=0`**（`draft_ws=25.12 MiB`、`heap=340.3 MiB`）。
+7. **零开销前向分层剖析与草稿诊断（`SEPPIA_FWD_PROF=1` / `SEPPIA_DRAFT_TRACE=1`）**
    - 新增 16 桶前向耗时统计及 `head_prof` / `pruned_prof` 子段拆解（含 `fb=` 回退原因追踪），以及 `SEPPIA_DRAFT_TRACE=1` 下的 `[dflash2_shortlist]` 切档日志，默认关闭零额外开销。
 
 ---
 
-## `v0.8.3-orin1` 内置默认参数与常用环境变量
+## `v0.8.3-orin2` 内置默认参数与常用环境变量
 
-下列参数在 `v0.8.3-orin1` 的 Orin SM87 环境下**已默认生效**，日常部署无需手动逐一配置；仅在做 A/B 对照或调试时按需覆盖：
+下列参数在 `v0.8.3-orin2` 的 Orin SM87 环境下**已默认生效**，日常部署无需手动逐一配置；仅在做 A/B 对照或调试时按需覆盖：
 
 | 环境变量 | SM87 默认值 | 说明 | 调试 / A/B 回退值 |
 |---|---:|---|---|
@@ -90,11 +95,11 @@
 
 ---
 
-## 校验并运行 `v0.8.3-orin1` 发布包
+## 校验并运行 `v0.8.3-orin2` 发布包
 
 ### 1. 下载与完整性校验
 
-从 GitHub 下载 [v0.8.3-orin1 发布包及校验文件](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin1)，放在空目录中执行：
+从 GitHub 下载 [v0.8.3-orin2 发布包及校验文件](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin2)，放在空目录中执行：
 
 ```sh
 sha256sum -c seppia-orin-sm87-linux-aarch64.tar.gz.sha256
@@ -103,10 +108,12 @@ sha256sum -c SHA256SUMS.txt
 ./seppia-orin-sm87/bin/seppia --help
 ```
 
-解压后可核对包内 `BASE_COMMIT.txt`：
-- `version=v0.8.3-orin29`
+解压后可核对包内 `BASE_COMMIT.txt` 与二进制校验值：
+- `version=v0.8.3-orin30`
 - `commit=2db56b2d330acfe5388029bdbba344bc5858c920`
-- `patch_sha256=fd22996f7c75515dd5993b9887ec7a59f4d3d60af2c3a38e4b9804724381ddd7`
+- `patch_sha256=7e3a25d8245771e00c823bbc958d2a2722ef7684546e99858be69b3f9e02a923`
+- `seppia-orin-sm87-linux-aarch64.tar.gz` SHA-256：`a93f71d3d2a4c504bb1c3f1f4bde167ff38adb46b01ddf7741eea4d01adca999`
+- `seppia-orin-sm87/bin/seppia` SHA-256：`c31d0fad33c590a34a1cfa60ec29a3b1fde87adec71a62a2613001733b73f757`
 
 ### 2. 配置服务与启动参数
 
@@ -116,9 +123,9 @@ sha256sum -c SHA256SUMS.txt
    ```sh
    --ctx 262144 --quant kv=seal4,vision=int4 --ple-io direct --ple-cache 512M
    ```
-   > `v0.8.3-orin1` 已内置 `SEPPIA_DFLASH2_SEGMENTS=3`、`SEPPIA_DFLASH2_SEG_HYST=0`、`SEPPIA_DIRECT_IO_BATCH=128`、`SEPPIA_ORIN_IQ4_UP=3` 与 `SEPPIA_ORIN_M1_PLANE012=1` 默认值，使用 `--ple-cache 512M` 可在 32 GB Orin（`Swap=0`）上维持 `2.17+ GiB` 长文可用内存。**切勿在同一台 32 GB Orin 上并发启动两个模型实例。**
+   > `v0.8.3-orin2` 已内置 `SEPPIA_DFLASH2_SEGMENTS=3`、`SEPPIA_DFLASH2_SEG_HYST=0`、`SEPPIA_DIRECT_IO_BATCH=128`、`SEPPIA_ORIN_IQ4_UP=3` 与 `SEPPIA_ORIN_M1_PLANE012=1` 默认值，使用 `--ple-cache 512M` 可在 32 GB Orin（`Swap=0`）上维持 `2.16+ GiB` 长文可用内存。**切勿在同一台 32 GB Orin 上并发启动两个模型实例。**
 4. 启动验收检查：
-   - 日志包含 `shortlist=seg3(32768/119200/248320, q4=118688)` 与 `pruned_unembed=on`；
+   - 日志包含 `shortlist=seg3(32768/119200/248320, q4=118688)`、`pruned_unembed=on` 与 `ckpt_slots=4/29`；
    - 健康检查接口 `GET /health` 返回 `200 ok`；
    - 如开启 `SEPPIA_FWD_PROF=1` 验证，确认 `head_prof` 全行宽 `r=1..8` 均为 `fb=none`（零误回退）。
 
@@ -138,7 +145,8 @@ bash scripts/prepare-seppia.sh seppia-src
 
 | 发布标签 | 内部版本 | 上游基线 | CI 构建记录 | 说明 |
 |---|---|---|---|---|
-| **[v0.8.3-orin1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin1)** | `v0.8.3-orin29` | `2db56b2d` | [Run 51870366510](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51870366510) | **当前正式推荐**：Qwen4 CJK 分段词表 `seg3` + Direct-PLE `batch=128` + 零回退 `m=1` 三平面融合 + 2.178 GiB 长文余量 |
+| **[v0.8.3-orin2](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin2)** | `v0.8.3-orin30` | `2db56b2d` | [Run 51875272460](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51875272460) | **当前正式推荐**：合入上游 PR #623 SealKV 32-token 漏洞修复 + `seg3` 分段词表 + 零回退 `m=1` 三平面融合 |
+| [v0.8.3-orin1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin1) | `v0.8.3-orin29` | `2db56b2d` | [Run 51870366510](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51870366510) | Qwen4 CJK 分段词表 `seg3` + Direct-PLE `batch=128` + 2.178 GiB 长文余量 |
 | [v0.8.3-orin-rc1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.3-orin-rc1) | `v0.8.3-orin25` | `2db56b2d` | [Run 51797802278](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51797802278) | v0.8.3 首个候选版：零回退 `pruned_unembed` + `m=1` 三平面融合 + 2.145 GiB 长文余量 |
 | [v0.8.0-orin2](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.0-orin2) | `v0.8.0-orin2` | `aee8a5e0` | [Run 51248576473](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51248576473) | 上代线上稳定基线，引入 IQ4_XS 权重重排与 `SEPPIA_ORIN_IQ4_UP=3` |
 | [v0.8.0-orin1](https://github.com/laoguodong/seppia-orin-sm87/releases/tag/v0.8.0-orin1) | `v0.8.0-orin1` | `aee8a5e0` | [Run 51071259056](https://github.com/laoguodong/seppia-orin-sm87/actions/runs/51071259056) | v0.8 首个 Orin SM87 发布包 |
@@ -148,7 +156,7 @@ bash scripts/prepare-seppia.sh seppia-src
 
 ## 历史基线参考（`v0.8.0` 实测数据）
 
-以下章节保留 `v0.8.0` 阶段的完整对照数据，便于纵向追踪从 `v0.7` 到 `v0.8.0` 再到 `v0.8.3-orin1` 的性能演进。详细输入、基准值与质量分数见 [docs/BENCH_V080.md](docs/BENCH_V080.md)。
+以下章节保留 `v0.8.0` 阶段的完整对照数据，便于纵向追踪从 `v0.7` 到 `v0.8.0` 再到 `v0.8.3-orin2` 的性能演进。详细输入、基准值与质量分数见 [docs/BENCH_V080.md](docs/BENCH_V080.md)。
 
 ### `v0.8.0` 配置对比
 
